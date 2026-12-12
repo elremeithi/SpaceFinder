@@ -25,6 +25,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
+          (cd dist && 7z a -tzip -mx=9 SpaceFinder.zip SpaceFinder.exe >/dev/null)
           gh release delete latest --yes --cleanup-tag || true
-          gh release create latest dist/SpaceFinder.exe --title "Space Finder (latest build)" \
-            --notes "Download SpaceFinder.exe below. Single file, no install, works fully offline. Built from ${GITHUB_SHA::7}."
+          gh release create latest dist/SpaceFinder.exe dist/SpaceFinder.zip --title "Space Finder (latest build)" \
+            --notes "Download SpaceFinder.exe below (or SpaceFinder.zip if your browser blocks .exe downloads). Single file, no install, works fully offline. Built from ${GITHUB_SHA::7}."

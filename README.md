@@ -68,6 +68,20 @@ Anything flagged gets a **twin folder right next to the normal one**, marked wit
 * **Sensitivity:** Strict, Balanced or Relaxed. This changes the instruction the AI gets.
 * **Accuracy:** no classifier is perfect. Check the preview: the *Why* column shows what the AI saw (for example `AI: anime girl in swimsuit on beach [Ecchi]`). Use **Change folder...** and **Rename...** to fix anything before clicking Organize.
 
+## Right-click on any file
+In the Organizer, Junk Finder and Duplicates lists, right-click a file or folder to:
+* **Preview** it in a popup:
+  * pictures
+  * videos as 8 still frames from across the video (paused, no sound)
+  * comic pages
+  * text
+  * a folder's contents with sample pictures
+
+  Use ← → to step through frames or pages. Enter also opens the preview.
+* **Open** it with its normal program.
+* **Find file** to show it selected in Explorer.
+* **Copy path**.
+
 ## Safety
 * Your own files go to the **Recycle Bin** by default, so they can be restored. System junk (temp files and caches) is deleted permanently.
 * Windows, Program Files, ProgramData, AppData and drive roots are protected in the user-file scanners.

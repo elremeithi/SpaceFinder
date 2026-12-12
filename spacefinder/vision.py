@@ -76,7 +76,7 @@ class VideoInfo:
     frames: list = None         # sampled PIL frames
 
 
-def probe_video(path: str, samples: int = 6) -> VideoInfo:
+def probe_video(path: str, samples: int = 6, max_side: int = 448) -> VideoInfo:
     """Reads a few frames spread through the video (OpenCV, bundled FFmpeg - offline)."""
     info = VideoInfo(frames=[])
     try:
@@ -101,7 +101,7 @@ def probe_video(path: str, samples: int = 6) -> VideoInfo:
             if not ok or frame is None:
                 continue
             img = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-            img.thumbnail((448, 448))
+            img.thumbnail((max_side, max_side))
             info.frames.append(img)
         if not positions:  # unknown length (some MKVs): read the first frames sparsely
             for i in range(samples * 60):
@@ -110,7 +110,7 @@ def probe_video(path: str, samples: int = 6) -> VideoInfo:
                     break
                 if i % 60 == 30:
                     img = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-                    img.thumbnail((448, 448))
+                    img.thumbnail((max_side, max_side))
                     info.frames.append(img)
     except Exception:
         pass
@@ -119,7 +119,7 @@ def probe_video(path: str, samples: int = 6) -> VideoInfo:
     return info
 
 
-def comic_pages(path: str, count: int = 6) -> list:
+def comic_pages(path: str, count: int = 6, max_side: int = 512) -> list:
     """Sample pages from a .cbz/.zip comic (cover + spread through the book)."""
     pages = []
     try:
@@ -132,7 +132,7 @@ def comic_pages(path: str, count: int = 6) -> list:
             for i in idx:
                 if i < len(names):
                     try:
-                        img, _ = open_image(z.read(names[i]), 512)
+                        img, _ = open_image(z.read(names[i]), max_side)
                         pages.append(img)
                     except Exception:
                         continue

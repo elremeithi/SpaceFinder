@@ -233,6 +233,30 @@ class AISorterTests(unittest.TestCase):
             FakeOllama.vram = 6_000_000_000
 
 
+@unittest.skipUnless(HAVE_LIBS, "needs opencv, pillow, numpy")
+class PreviewTests(unittest.TestCase):
+    def test_preview_kinds(self):
+        from spacefinder import preview
+        d = tempfile.mkdtemp()
+        j = lambda *a: os.path.join(d, *a)
+        make_video(j("v.avi"), frames=40)
+        img(800, 600).save(j("p.jpg"))
+        open(j("t.txt"), "w").write("hello preview")
+        make_cbz(j("c.cbz"))
+        os.makedirs(j("f"))
+        img(100, 100).save(j("f", "x.png"))
+        v = preview.load(j("v.avi"))
+        self.assertEqual((v.kind, len(v.frames), len(v.labels)), ("video", 8, 8))
+        self.assertIn("paused, muted", v.info)
+        self.assertEqual(preview.load(j("p.jpg")).kind, "image")
+        self.assertEqual(preview.load(j("t.txt")).text, "hello preview")
+        self.assertEqual(preview.load(j("c.cbz")).kind, "comic")
+        f = preview.load(j("f"))
+        self.assertEqual((f.kind, len(f.frames)), ("folder", 1))
+        self.assertIn("x.png", f.text)
+        self.assertEqual(preview.load(j("gone.mp4")).kind, "missing")
+
+
 class PathTests(unittest.TestCase):
     def setUp(self):
         self.s = sorter.AISorter(brain.OllamaBrain())

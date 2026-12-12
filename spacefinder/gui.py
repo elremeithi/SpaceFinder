@@ -14,7 +14,7 @@ from tkinter import font as tkfont
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from . import APP_NAME, __version__
-from . import ai, brain, duplicates, junk, organizer, sorter, system_clean
+from . import ai, brain, duplicates, junk, organizer, preview, sorter, system_clean
 from .utils import (IS_WINDOWS, app_data_dir, delete_path, disk_usage, human_size, is_admin,
                     is_protected)
 
@@ -113,6 +113,20 @@ def open_in_explorer(path: str) -> None:
             subprocess.Popen(["xdg-open", path if os.path.isdir(path) else os.path.dirname(path)])
     except OSError:
         pass
+
+
+def open_file(path: str) -> None:
+    """Open with the default program (a folder opens in Explorer)."""
+    if not os.path.exists(path):
+        messagebox.showwarning(APP_NAME, f"This item no longer exists:\n{path}")
+        return
+    try:
+        if IS_WINDOWS:
+            os.startfile(path)  # type: ignore[attr-defined]
+        else:
+            subprocess.Popen(["xdg-open", path])
+    except OSError as e:
+        messagebox.showerror(APP_NAME, f"Couldn't open it:\n{e}")
 
 
 def user_folders() -> list[str]:
@@ -216,6 +230,14 @@ class CheckTree(ttk.Frame):
         self._sort_rev: dict[str, bool] = {}
         self.tree.bind("<Button-1>", self._click, add="+")
         self.tree.bind("<space>", self._space)
+        self.tree.bind("<Button-3>", self._context)
+        for key in ("<App>", "<Menu>"):            # the context-menu key (name differs per OS)
+            try:
+                self.tree.bind(key, lambda e: self._context(e, keyboard=True))
+            except tk.TclError:
+                pass
+        self.tree.bind("<Shift-F10>", lambda e: self._context(e, keyboard=True))
+        self.tree.bind("<Return>", lambda e: self._preview_selected())
         self.tree.tag_configure("delete", foreground=BAD)
         self.tree.tag_configure("review", foreground=WARN)
         self.tree.tag_configure("keep", foreground=GOOD)
@@ -268,6 +290,48 @@ class CheckTree(ttk.Frame):
             self.toggle(iid)
             return "break"
 
+    # ---------------------------------------------------------- right-click menu
+    def _path_of(self, iid: str) -> str:
+        obj = self.objs.get(iid)
+        for attr in ("src", "path"):
+            v = getattr(obj, attr, None)
+            if isinstance(v, str) and v:
+                return v
+        return obj if isinstance(obj, str) else ""
+
+    def _context(self, ev, keyboard=False):
+        iid = self.tree.focus() if keyboard else self.tree.identify_row(ev.y)
+        if not iid:
+            return
+        if iid not in self.tree.selection():
+            self.tree.selection_set(iid)
+        self.tree.focus(iid)
+        path = self._path_of(iid)
+        if not path:
+            return
+        m = tk.Menu(self, tearoff=0)
+        m.add_command(label="\U0001F441  Preview", command=lambda: PreviewWindow(self, path))
+        m.add_command(label="\u25B6  Open" + (" folder" if os.path.isdir(path) else " file"),
+                      command=lambda: open_file(path))
+        m.add_command(label="\U0001F4C2  Find file (show in folder)", command=lambda: open_in_explorer(path))
+        m.add_separator()
+        m.add_command(label="Copy path", command=lambda: (self.clipboard_clear(), self.clipboard_append(path)))
+        if keyboard:
+            bbox = self.tree.bbox(iid) or (0, 0, 0, 0)
+            x, y = self.tree.winfo_rootx() + px(40), self.tree.winfo_rooty() + bbox[1] + bbox[3]
+        else:
+            x, y = ev.x_root, ev.y_root
+        try:
+            m.tk_popup(x, y)
+        finally:
+            m.grab_release()
+        return "break"
+
+    def _preview_selected(self):
+        sel = [i for i in self.tree.selection() if self._path_of(i)]
+        if sel:
+            PreviewWindow(self, self._path_of(sel[0]))
+
     def _space(self, _ev):
         for iid in self.tree.selection():
             self.toggle(iid)
@@ -303,6 +367,119 @@ class CheckTree(ttk.Frame):
             for n, i in enumerate(kids):
                 self.tree.move(i, parent, n)
         self._sort_rev[col] = not rev
+
+
+class PreviewWindow(tk.Toplevel):
+    """Popup preview: pictures, paused & muted video frames, comic pages, text, folder contents."""
+
+    def __init__(self, master, path: str):
+        super().__init__(master)
+        self.path = path
+        self.title(f"Preview - {os.path.basename(path) or path}")
+        w = min(px(1040), int(self.winfo_screenwidth() * 0.85))
+        h = min(px(800), int(self.winfo_screenheight() * 0.82))
+        self.geometry(f"{w}x{h}+{(self.winfo_screenwidth() - w) // 2}+{max(0, (self.winfo_screenheight() - h) // 3)}")
+        self.minsize(px(500), px(400))
+        self.transient(master.winfo_toplevel())
+        self.configure(bg=BG)
+        self.frames, self.thumbs, self.photo, self.idx = [], [], None, 0
+        top = ttk.Frame(self, padding=(12, 10, 12, 4))
+        top.pack(fill="x")
+        ttk.Label(top, text=os.path.basename(path) or path, style="H2.TLabel").pack(anchor="w")
+        self.info = ttk.Label(top, text="Loading preview...", foreground=MUTED)
+        self.info.pack(anchor="w")
+        bar = ttk.Frame(self, padding=(12, 4, 12, 10))
+        bar.pack(fill="x", side="bottom")
+        ttk.Button(bar, text="\u25B6 Open", style="Accent.TButton", command=lambda: open_file(path)).pack(side="left")
+        ttk.Button(bar, text="\U0001F4C2 Find file (show in folder)",
+                   command=lambda: open_in_explorer(path)).pack(side="left", padx=6)
+        ttk.Label(bar, text=path, foreground=MUTED).pack(side="left", padx=8)
+        ttk.Button(bar, text="Close", command=self.destroy).pack(side="right")
+        self.body = ttk.Frame(self, padding=(12, 0))
+        self.body.pack(fill="both", expand=True)
+        self.bind("<Escape>", lambda e: self.destroy())
+        self.bind("<Left>", lambda e: self.show(self.idx - 1))
+        self.bind("<Right>", lambda e: self.show(self.idx + 1))
+        self.focus_set()
+        self._q: queue.Queue = queue.Queue()
+        threading.Thread(target=lambda: self._q.put(self._load()), daemon=True).start()
+        self.after(50, self._poll)
+
+    def _load(self):
+        try:
+            return preview.load(self.path, max_side=max(600, px(900)))
+        except Exception as e:  # never crash the app over a preview
+            p = preview.Preview(self.path, kind="file", text=f"Couldn't preview: {e}")
+            return p
+
+    def _poll(self):
+        if not self.winfo_exists():
+            return
+        try:
+            p = self._q.get_nowait()
+        except queue.Empty:
+            self.after(60, self._poll)
+            return
+        self.render(p)
+
+    def render(self, p):
+        from PIL import ImageTk
+        self.info.config(text=p.info or p.kind)
+        if p.frames:
+            self.frames, self.labels = p.frames, p.labels
+            self.holder = ttk.Frame(self.body)          # placed child: image never resizes the window
+            self.holder.pack(fill="both", expand=True)
+            self.big = ttk.Label(self.holder, anchor="center")
+            self.big.place(relx=0, rely=0, relwidth=1, relheight=1)
+            self.caption = ttk.Label(self.body, text="", foreground=MUTED, anchor="center")
+            self.caption.pack(fill="x")
+            if len(p.frames) > 1:
+                strip = ttk.Frame(self.body)
+                strip.pack(pady=(4, 6))
+                for i, f in enumerate(p.frames):
+                    t = f.copy()
+                    t.thumbnail((px(110), px(80)))
+                    ph = ImageTk.PhotoImage(t)
+                    self.thumbs.append(ph)
+                    b = tk.Label(strip, image=ph, bd=2, relief="flat", cursor="hand2", bg=BG)
+                    b.pack(side="left", padx=2)
+                    b.bind("<Button-1>", lambda e, i=i: self.show(i))
+                self.strip = strip
+            self.holder.bind("<Configure>", lambda e: self.show(self.idx))
+        if p.text and (p.kind in ("text", "folder") or not p.frames):
+            box = ttk.Frame(self.body)
+            box.pack(fill="both", expand=not p.frames, pady=(4, 0))
+            txt = tk.Text(box, wrap="word" if p.kind == "text" else "none", height=12 if p.frames else 30,
+                          font=("Consolas" if IS_WINDOWS else "TkFixedFont", 10), relief="flat",
+                          bg=CARD, padx=8, pady=6)
+            sb = ttk.Scrollbar(box, command=txt.yview)
+            txt.configure(yscrollcommand=sb.set)
+            sb.pack(side="right", fill="y")
+            txt.pack(side="left", fill="both", expand=True)
+            txt.insert("1.0", p.text)
+            txt.config(state="disabled")
+        if p.kind == "missing" or (not p.frames and not p.text):
+            ttk.Label(self.body, text=p.info or "No preview available.", foreground=MUTED).pack(expand=True)
+        if p.frames:
+            self.after(30, lambda: self.show(0))
+
+    def show(self, i: int):
+        if not self.frames or not hasattr(self, "big"):
+            return
+        from PIL import ImageTk
+        self.idx = i % len(self.frames)
+        w = max(100, self.holder.winfo_width() - 8)
+        h = max(100, self.holder.winfo_height() - 8)
+        im = self.frames[self.idx].copy()
+        im.thumbnail((w, h))
+        self.photo = ImageTk.PhotoImage(im)
+        self.big.config(image=self.photo)
+        lbl = self.labels[self.idx] if self.idx < len(self.labels) else ""
+        n = len(self.frames)
+        self.caption.config(text=f"{lbl}   ({self.idx + 1}/{n})  \u2190 \u2192" if n > 1 else lbl)
+        if hasattr(self, "strip"):
+            for k, b in enumerate(self.strip.winfo_children()):
+                b.config(bg=ACCENT if k == self.idx else BG)
 
 
 class FolderList(ttk.Frame):

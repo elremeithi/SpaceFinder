@@ -93,7 +93,7 @@ In the Organizer, Junk Finder and Duplicates lists, right-click a file or folder
 ```
 python main.py
 ```
-**Option B (no Python):** download `SpaceFinder.exe` from the Releases page, or on any PC with Python, run `build_exe.bat` once. Then copy `dist\SpaceFinder.exe` to the offline PC with a USB stick. It is a single file, needs no install, and asks for Administrator rights so it can clean the Windows locations.
+**Option B (no Python):** download `SpaceFinder-<version>.exe` from the [Releases page](https://github.com/elremeithi/SpaceFinder/releases) (each version has its own release; changes are in `CHANGELOG.md`), or on any PC with Python, run `build_exe.bat` once. Then copy `dist\SpaceFinder.exe` to the offline PC with a USB stick. It is a single file, needs no install, and asks for Administrator rights so it can clean the Windows locations.
 
 ## Tests
 ```

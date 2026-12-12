@@ -1361,7 +1361,7 @@ class App(tk.Tk):
         super().__init__()
         self.settings = load_settings()
         self._apply_scale()
-        self.title(f"{APP_NAME} - offline disk cleaner & organizer")
+        self.title(f"{APP_NAME} {__version__} - offline disk cleaner & organizer")
         self._size_window()
         self.configure(bg=BG)
         self._style()

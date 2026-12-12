@@ -15,17 +15,36 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install --upgrade pyinstaller send2trash opencv-python-headless pillow numpy
       - run: python -m unittest discover tests
-      - run: python -m PyInstaller --noconfirm --onefile --windowed --name SpaceFinder --uac-admin --hidden-import send2trash main.py
+      - name: Build
+        shell: bash
+        run: |
+          VER=$(python tools/version_info.py version_info.txt)
+          echo "VER=$VER" >> "$GITHUB_ENV"
+          python -m PyInstaller --noconfirm --onefile --windowed --name SpaceFinder --uac-admin \
+            --hidden-import send2trash --version-file version_info.txt main.py
+          cp dist/SpaceFinder.exe "dist/SpaceFinder-$VER.exe"
       - uses: actions/upload-artifact@v4
         with:
           name: SpaceFinder-exe
-          path: dist/SpaceFinder.exe
-      - name: Publish as "latest" release
+          path: dist/SpaceFinder-${{ env.VER }}.exe
+      - name: Publish release v${{ env.VER }} (and "latest")
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
-          (cd dist && 7z a -tzip -mx=9 SpaceFinder.zip SpaceFinder.exe >/dev/null)
+          cd dist
+          7z a -tzip -mx=9 SpaceFinder.zip SpaceFinder.exe >/dev/null
+          cp SpaceFinder.zip "SpaceFinder-$VER.zip"
+          # notes = this version's section of CHANGELOG.md
+          awk -v v="## $VER" '$0==v{f=1;next} /^## /{f=0} f' ../CHANGELOG.md > notes.md
+          printf '\nDownload **SpaceFinder-%s.exe** (or the .zip if your browser blocks .exe files). Single file, no install, fully offline. Built from %s.\n' "$VER" "${GITHUB_SHA::7}" >> notes.md
+          if gh release view "v$VER" >/dev/null 2>&1; then
+            gh release upload "v$VER" "SpaceFinder-$VER.exe" "SpaceFinder-$VER.zip" --clobber
+            gh release edit "v$VER" --notes-file notes.md
+          else
+            gh release create "v$VER" "SpaceFinder-$VER.exe" "SpaceFinder-$VER.zip" \
+              --title "Space Finder $VER" --notes-file notes.md --target "$GITHUB_SHA"
+          fi
           gh release delete latest --yes --cleanup-tag || true
-          gh release create latest dist/SpaceFinder.exe dist/SpaceFinder.zip --title "Space Finder (latest build)" \
-            --notes "Download SpaceFinder.exe below (or SpaceFinder.zip if your browser blocks .exe downloads). Single file, no install, works fully offline. Built from ${GITHUB_SHA::7}."
+          gh release create latest SpaceFinder.exe SpaceFinder.zip --title "Space Finder $VER (latest build)" \
+            --notes-file notes.md --target "$GITHUB_SHA" --prerelease

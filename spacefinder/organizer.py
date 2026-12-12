@@ -47,14 +47,23 @@ class PlanItem:
     category: str
     source: str = "rules"     # rules / ai / user
     include: bool = True
+    is_dir: bool = False
+    new_name: str = ""        # suggested/edited new name ("" = keep)
+    reason: str = ""
+    adult: str = ""
 
 
 def categorize_by_rules(name: str) -> str:
     return EXT_TO_CAT.get(os.path.splitext(name)[1].lower(), OTHER)
 
 
-def build_plan(folder: str, skip_shortcuts: bool = True) -> list[PlanItem]:
-    """Plan for every loose (top-level) file in folder."""
+LIBRARY_NAMES = {"pictures", "photos", "images", "videos", "movies", "music", "documents", "docs",
+                 "downloads", "desktop", "software", "archives", "books", "code", "fonts", "other",
+                 "comics & manga", "comics", "manga", "torrents", "design & 3d", "18+", "18p"}
+
+
+def build_plan(folder: str, skip_shortcuts: bool = True, include_folders: bool = False) -> list[PlanItem]:
+    """Plan for every loose (top-level) file in folder (and optionally its sub-folders)."""
     if is_protected(folder):
         raise PermissionError("That folder is a protected system location.")
     skip_ext = set(SKIP_EXT_DEFAULT) if skip_shortcuts else SKIP_EXT_DEFAULT - {".lnk", ".url"}
@@ -62,6 +71,11 @@ def build_plan(folder: str, skip_shortcuts: bool = True) -> list[PlanItem]:
     with os.scandir(folder) as it:
         for e in it:
             try:
+                if e.is_dir(follow_symlinks=False):
+                    if include_folders and not e.name.startswith((".", "$")) \
+                            and e.name.lower() not in LIBRARY_NAMES and e.name not in CATEGORIES:
+                        items.append(PlanItem(e.path, e.name, 0, OTHER, is_dir=True))
+                    continue
                 if not e.is_file(follow_symlinks=False):
                     continue
                 st = e.stat(follow_symlinks=False)
@@ -93,6 +107,17 @@ def sanitize_folder_name(name: str) -> str:
     return cleaned[:60]
 
 
+def category_parts(category: str) -> list[str]:
+    parts = [sanitize_folder_name(p) for p in category.replace("\\", "/").split("/") if p.strip()]
+    return parts or [OTHER]
+
+
+def sanitize_file_name(name: str) -> str:
+    bad = '<>:"/\\|?*'
+    cleaned = "".join("_" if c in bad or ord(c) < 32 else c for c in name).strip(" .")
+    return cleaned[:180] or "file"
+
+
 def apply_plan(folder: str, plan: list[PlanItem],
                progress: Callable[[str, int], None] | None = None) -> tuple[int, list[str], Path]:
     """Move files. Returns (moved_count, errors, undo_log_path)."""
@@ -103,10 +128,13 @@ def apply_plan(folder: str, plan: list[PlanItem],
         src = Path(item.src)
         if not src.exists():
             continue
-        target_dir = base / sanitize_folder_name(item.category)
+        target_dir = base.joinpath(*category_parts(item.category))
         try:
-            target_dir.mkdir(exist_ok=True)
-            dest = unique_destination(target_dir / src.name)
+            target_dir.mkdir(parents=True, exist_ok=True)
+            new = sanitize_file_name(item.new_name) if item.new_name else src.name
+            dest = unique_destination(target_dir / new)
+            if item.is_dir and (dest == src or src in dest.parents):
+                continue
             shutil.move(str(src), str(dest))
             moves.append({"from": str(src), "to": str(dest)})
         except OSError as e:
@@ -136,10 +164,13 @@ def undo(log_path: Path) -> tuple[int, list[str]]:
                 created_dirs.add(src.parent)
         except OSError as e:
             errors.append(f"{src.name}: {e}")
-    for d in created_dirs:            # remove category folders we emptied
-        try:
-            d.rmdir()
-        except OSError:
-            pass
+    base = Path(data["folder"])
+    for d in sorted(created_dirs, key=lambda p: len(p.parts), reverse=True):
+        while d != base and base in d.parents:   # remove category folders we emptied
+            try:
+                d.rmdir()
+            except OSError:
+                break
+            d = d.parent
     Path(log_path).rename(Path(log_path).with_suffix(".undone"))
     return restored, errors

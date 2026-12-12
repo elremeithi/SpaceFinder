@@ -1,2 +1,7 @@
-# Everything else is the Python standard library (tkinter included).
-send2trash>=1.8      # optional: nicer Recycle Bin support (a built-in Windows fallback exists)
+# Local AI (offline) for the Deep AI organizer
+onnxruntime>=1.17
+opencv-python-headless>=4.8   # reads video frames (bundled FFmpeg, offline)
+pillow>=10
+numpy>=1.24
+# Optional: nicer Recycle Bin support (a built-in Windows fallback exists)
+send2trash>=1.8

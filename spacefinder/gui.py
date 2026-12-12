@@ -14,7 +14,7 @@ from tkinter import font as tkfont
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from . import APP_NAME, __version__
-from . import ai, duplicates, junk, organizer, system_clean
+from . import ai, duplicates, junk, organizer, sorter, system_clean
 from .utils import (IS_WINDOWS, app_data_dir, delete_path, disk_usage, human_size, is_admin,
                     is_protected)
 
@@ -62,6 +62,13 @@ DEFAULT_SETTINGS = {
     "deep_zip": False,
     "skip_shortcuts": True,
     "ui_zoom": 1.25,
+    "org_deep": True,              # organizer: local AI looks inside files
+    "org_folders": True,           # organizer: also sort & name sub-folders
+    "org_fix_ext": True,
+    "org_rename": False,
+    "adult_tag": "18+",
+    "adult_root": False,
+    "sensitivity": "Balanced",
 }
 
 
@@ -522,6 +529,7 @@ class OrganizerTab(ttk.Frame):
     def __init__(self, nb, app: "App"):
         super().__init__(nb, padding=12)
         self.app = app
+        s = app.settings
         self.plan: list[organizer.PlanItem] = []
         row = ttk.Frame(self)
         row.pack(fill="x")
@@ -529,21 +537,51 @@ class OrganizerTab(ttk.Frame):
         self.folder = tk.StringVar(value=os.path.join(os.path.expanduser("~"), "Downloads"))
         ttk.Entry(row, textvariable=self.folder).pack(side="left", fill="x", expand=True, padx=6)
         ttk.Button(row, text="Browse...", command=self.browse).pack(side="left")
-        for name in ("Desktop", "Downloads", "Documents"):
+        for name in ("Desktop", "Downloads", "Documents", "Pictures", "Videos"):
             ttk.Button(row, text=name, command=lambda n=name: self.folder.set(
                 os.path.join(os.path.expanduser("~"), n))).pack(side="left", padx=2)
 
-        opt = ttk.Frame(self)
-        opt.pack(fill="x", pady=4)
-        self.smart = tk.BooleanVar(value=True)
-        ttk.Checkbutton(opt, text="Smart categories (screenshots, invoices, projects, camera photos...)",
-                        variable=self.smart).pack(side="left")
-        ttk.Label(opt, text="  Only loose files in the top level are moved; existing sub-folders stay as they are.",
-                  foreground=MUTED).pack(side="left")
+        box = ttk.LabelFrame(self, text=" How to sort ", padding=(10, 6))
+        box.pack(fill="x", pady=(8, 2))
+        r1 = ttk.Frame(box)
+        r1.pack(fill="x")
+        self.deep = tk.BooleanVar(value=s["org_deep"])
+        ttk.Radiobutton(r1, text="\U0001F9E0 Deep AI sort - looks inside pictures, videos & comics (local AI, offline)",
+                        variable=self.deep, value=True, command=self.save_opts).pack(side="left")
+        ttk.Radiobutton(r1, text="Quick sort - file names & types only", variable=self.deep, value=False,
+                        command=self.save_opts).pack(side="left", padx=(16, 0))
+        r2 = ttk.Frame(box)
+        r2.pack(fill="x", pady=(4, 0))
+        self.folders_v = tk.BooleanVar(value=s["org_folders"])
+        self.fix_ext = tk.BooleanVar(value=s["org_fix_ext"])
+        self.rename = tk.BooleanVar(value=s["org_rename"])
+        for text, var in [("Also sort sub-folders (identify & name unknown folders)", self.folders_v),
+                          ("Add missing file extensions", self.fix_ext),
+                          ("Rename meaningless / messy names (e.g. a83f0c9e.jpg, New folder (3))", self.rename)]:
+            ttk.Checkbutton(r2, text=text, variable=var, command=self.save_opts).pack(side="left", padx=(0, 14))
+        r3 = ttk.Frame(box)
+        r3.pack(fill="x", pady=(4, 0))
+        ttk.Label(r3, text="Adult content tag:").pack(side="left")
+        self.tag = tk.StringVar(value=s["adult_tag"])
+        e = ttk.Entry(r3, textvariable=self.tag, width=6)
+        e.pack(side="left", padx=(4, 12))
+        e.bind("<FocusOut>", lambda _e: self.save_opts())
+        self.adult_root = tk.BooleanVar(value=s["adult_root"])
+        ttk.Checkbutton(r3, text="Keep all tagged items under one top folder", variable=self.adult_root,
+                        command=self.save_opts).pack(side="left", padx=(0, 14))
+        ttk.Label(r3, text="Sensitivity:").pack(side="left")
+        self.sens = tk.StringVar(value=s["sensitivity"])
+        cb = ttk.Combobox(r3, textvariable=self.sens, values=list(sorter.SENSITIVITY), state="readonly", width=20)
+        cb.pack(side="left", padx=4)
+        cb.bind("<<ComboboxSelected>>", lambda _e: self.save_opts())
+        self.model_lbl = ttk.Label(r3, text="", foreground=MUTED)
+        self.model_lbl.pack(side="left", padx=12)
 
         tb = toolbar(self)
         ttk.Button(tb, text="\U0001F50D Preview plan", style="Accent.TButton", command=self.preview).pack(side="left")
-        ttk.Button(tb, text="Change category...", command=self.recategorize).pack(side="left", padx=4)
+        ttk.Button(tb, text="Cancel", command=app.cancel).pack(side="left", padx=4)
+        ttk.Button(tb, text="Change folder...", command=self.recategorize).pack(side="left", padx=4)
+        ttk.Button(tb, text="Rename...", command=self.rename_item).pack(side="left", padx=2)
         ttk.Button(tb, text="All", command=lambda: self.tree.check_all(True)).pack(side="left", padx=2)
         ttk.Button(tb, text="None", command=lambda: self.tree.check_all(False)).pack(side="left", padx=2)
         ttk.Button(tb, text="↩ Undo last organize", command=self.undo).pack(side="left", padx=8)
@@ -551,12 +589,22 @@ class OrganizerTab(ttk.Frame):
         self.summary = ttk.Label(tb, text="", foreground=MUTED)
         self.summary.pack(side="right", padx=10)
 
-        self.tree = CheckTree(self, [("chk", "", 34), ("size", "Size", 90), ("source", "Decided by", 100),
-                                     ("from", "Current file", 420)], tree_mode=True)
+        self.tree = CheckTree(self, [("chk", "", 34), ("newname", "New name", 220), ("size", "Size", 80),
+                                     ("why", "Why", 380), ("from", "Current name", 260)], tree_mode=True)
         self.tree.pack(fill="both", expand=True)
-        self.tree.tree.heading("#0", text="Destination folder / file")
+        self.tree.tree.heading("#0", text="Destination  /  item")
+        self.tree.tree.column("#0", width=px(330))
+        self.tree.tree.tag_configure("adult", foreground="#9333ea")
+        self.tree.tree.tag_configure("off", foreground=MUTED)
         self.tree.tree.bind("<Double-1>", lambda e: self.recategorize())
         self.tree.on_toggle = lambda _i: self.update_summary()
+
+    def save_opts(self):
+        s = self.app.settings
+        s.update(org_deep=self.deep.get(), org_folders=self.folders_v.get(), org_fix_ext=self.fix_ext.get(),
+                 org_rename=self.rename.get(), adult_tag=self.tag.get().strip() or "18+",
+                 adult_root=self.adult_root.get(), sensitivity=self.sens.get())
+        save_settings(s)
 
     def browse(self):
         d = filedialog.askdirectory(initialdir=self.folder.get())
@@ -568,58 +616,104 @@ class OrganizerTab(ttk.Frame):
         if not os.path.isdir(folder):
             messagebox.showerror(APP_NAME, "That folder doesn't exist.")
             return
+        if is_protected(folder):
+            messagebox.showerror(APP_NAME, "That's a protected system folder.")
+            return
+        self.save_opts()
+        s = self.app.settings
         w = self.app.worker
-        smart = self.smart.get()
 
         def job():
-            plan = organizer.build_plan(folder, skip_shortcuts=self.app.settings["skip_shortcuts"])
-            if smart and plan:
+            plan = organizer.build_plan(folder, skip_shortcuts=s["skip_shortcuts"],
+                                        include_folders=s["org_folders"] and s["org_deep"])
+            status = ""
+            if plan and s["org_deep"]:
+                w.progress("Loading local AI model...")
+                ds = sorter.DeepSorter(use_vision=True, tag=s["adult_tag"], adult_root=s["adult_root"],
+                                       sensitivity=s["sensitivity"], fix_extensions=s["org_fix_ext"],
+                                       rename_meaningless=s["org_rename"])
+                status = ds.model_status
+                ds.run(plan, progress=lambda t, n: w.progress(t), cancelled=w.cancelled)
+            elif plan:
                 w.progress("Working out smart categories...")
                 self.app.engine().categorize(plan, organizer.existing_subfolders(folder),
                                              lambda a, b: w.progress(f"Categorizing {a}/{b}"))
-            return plan
-        w.run("Building plan...", job, self.show)
+            return plan, status
+        w.run("Building plan...", job, self.show_result)
+
+    def show_result(self, res):
+        plan, status = res
+        if status:
+            self.model_lbl.config(text=status, foreground=GOOD if "active" in status else WARN)
+        self.show(plan)
+
+    @staticmethod
+    def pretty(cat: str) -> str:
+        return "  ›  ".join(organizer.category_parts(cat))
 
     def show(self, plan):
         self.plan = plan
         self.tree.clear()
         by_cat: dict[str, list] = {}
         for p in plan:
-            by_cat.setdefault(organizer.sanitize_folder_name(p.category), []).append(p)
-        for cat in sorted(by_cat, key=lambda c: (c == organizer.OTHER, c.lower())):
+            by_cat.setdefault("/".join(organizer.category_parts(p.category)), []).append(p)
+        tag = self.app.settings["adult_tag"]
+        for cat in sorted(by_cat, key=lambda c: (not any(i.include for i in by_cat[c]), c.startswith("Other"),
+                                                 tag in c, c.lower())):
             items = by_cat[cat]
-            exists = os.path.isdir(os.path.join(self.folder.get(), cat))
+            exists = os.path.isdir(os.path.join(self.folder.get(), *cat.split("/")))
             g = self.tree.add({"size": human_size(sum(i.size for i in items)),
-                               "source": "existing folder" if exists else "new folder",
-                               "from": f"{len(items)} file{'s' if len(items) != 1 else ''}"},
-                              text=f"\U0001F4C1 {cat}", tags=("group",))
-            for i in sorted(items, key=lambda i: i.name.lower()):
-                self.tree.add({"size": human_size(i.size), "source": {"ai": "Smart engine", "user": "You"}
-                               .get(i.source, "File type"), "from": i.name}, obj=i, checked=i.include,
-                              parent=g, text=i.name)
+                               "why": f"{len(items)} item{'s' if len(items) != 1 else ''} • "
+                                      f"{'existing folder' if exists else 'new folder'}"},
+                              text=f"\U0001F4C1 {self.pretty(cat)}",
+                              tags=("group", "adult") if any(i.adult for i in items) else ("group",))
+            for i in sorted(items, key=lambda i: (not i.is_dir, i.name.lower())):
+                tags = ("adult",) if i.adult else ("off",) if not i.include else ()
+                self.tree.add({"newname": i.new_name or "", "size": human_size(i.size),
+                               "why": i.reason or {"ai": "Smart engine", "user": "You"}.get(i.source, "File type"),
+                               "from": i.name}, obj=i, checked=i.include, parent=g,
+                              text=("\U0001F4C2 " if i.is_dir else "") + (i.new_name or i.name), tags=tags)
         self.update_summary()
         if not plan:
-            self.app.set_status("No loose files to organize here - it's already tidy!")
+            self.app.set_status("Nothing to organize here - it's already tidy!")
 
     def update_summary(self):
         for iid, obj in self.tree.objs.items():
             obj.include = iid in self.tree.checked
         sel = [p for p in self.plan if p.include]
         cats = {p.category for p in sel}
-        self.summary.config(text=f"{len(sel):,} files → {len(cats)} folders")
+        adult = sum(1 for p in sel if p.adult)
+        self.summary.config(text=f"{len(sel):,} items → {len(cats)} folders" +
+                            (f" • {adult} tagged {self.app.settings['adult_tag']}" if adult else ""))
 
     def recategorize(self):
         items = self.tree.selected_objs()
         if not items:
-            messagebox.showinfo(APP_NAME, "Select one or more files first (Ctrl+click for several).")
+            messagebox.showinfo(APP_NAME, "Select one or more items first (Ctrl+click for several).")
             return
         cats = sorted({p.category for p in self.plan})
-        new = simpledialog.askstring(APP_NAME, "Move selected files to folder:\n(existing: " +
-                                     ", ".join(cats[:12]) + ("..." if len(cats) > 12 else "") + ")",
-                                     initialvalue=items[0].category)
+        new = simpledialog.askstring(APP_NAME, "Move selected items to folder.\nUse / for sub-folders, e.g. "
+                                     "Videos/Movies\n\nIn this plan: " + ", ".join(cats[:10]) +
+                                     ("..." if len(cats) > 10 else ""), initialvalue=items[0].category)
         if new and new.strip():
+            tag = self.app.settings["adult_tag"]
             for i in items:
                 i.category, i.source = new.strip(), "user"
+                i.adult = i.adult if tag in new else ""
+            self.show(self.plan)
+
+    def rename_item(self):
+        items = self.tree.selected_objs()
+        if len(items) != 1:
+            messagebox.showinfo(APP_NAME, "Select exactly one item to rename.")
+            return
+        it = items[0]
+        new = simpledialog.askstring(APP_NAME, f"New name for:\n{it.name}\n\n(leave empty to keep the current name)",
+                                     initialvalue=it.new_name or it.name)
+        if new is not None:
+            new = new.strip()
+            it.new_name = "" if not new or new == it.name else new
+            it.source = "user"
             self.show(self.plan)
 
     def apply(self):
@@ -628,15 +722,19 @@ class OrganizerTab(ttk.Frame):
             messagebox.showinfo(APP_NAME, "Preview a plan first.")
             return
         cats = {p.category for p in sel}
-        if not messagebox.askyesno(APP_NAME, f"Move {len(sel):,} files into {len(cats)} folders?\n\n"
-                                             "You can undo this afterwards."):
+        renames = sum(1 for p in sel if p.new_name)
+        dirs = sum(1 for p in sel if p.is_dir)
+        if not messagebox.askyesno(APP_NAME, f"Move {len(sel) - dirs:,} files" +
+                                   (f" and {dirs} folders" if dirs else "") + f" into {len(cats)} folders" +
+                                   (f", renaming {renames}" if renames else "") +
+                                   "?\n\nYou can undo this afterwards."):
             return
         folder = self.folder.get()
         w = self.app.worker
 
         def done(res):
             moved, errors, _log = res
-            msg = f"Organized {moved:,} files."
+            msg = f"Organized {moved:,} items."
             if errors:
                 msg += f"\n\n{len(errors)} could not be moved (in use?):\n" + "\n".join(errors[:10])
             messagebox.showinfo(APP_NAME, msg)
@@ -652,10 +750,10 @@ class OrganizerTab(ttk.Frame):
         data = json.loads(logs[0].read_text(encoding="utf-8"))
         when = time.strftime("%Y-%m-%d %H:%M", time.localtime(data["time"]))
         if not messagebox.askyesno(APP_NAME, f"Undo organizing '{data['folder']}' from {when}?\n"
-                                             f"{len(data['moves'])} files will be moved back."):
+                                             f"{len(data['moves'])} items will be moved back."):
             return
         restored, errors = organizer.undo(logs[0])
-        messagebox.showinfo(APP_NAME, f"Restored {restored:,} files." +
+        messagebox.showinfo(APP_NAME, f"Restored {restored:,} items." +
                             (f"\n{len(errors)} errors." if errors else ""))
 
 
@@ -1101,6 +1199,8 @@ class App(tk.Tk):
         st.configure("TButton", padding=(px(10), px(5)))
         st.configure("TNotebook.Tab", padding=(px(10), px(6)))
         st.configure("Red.Horizontal.TProgressbar", background=BAD)
+        st.configure("TLabelframe", background=BG)
+        st.configure("TLabelframe.Label", background=BG, font=(base[0], 10, "bold"))
 
     # ---- helpers used by tabs ----
     def engine(self):

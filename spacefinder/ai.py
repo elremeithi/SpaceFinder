@@ -205,10 +205,19 @@ class LocalLLM:
 
     BATCH = 60
 
-    def __init__(self, model: str = "llama3.2:3b", host: str = "http://127.0.0.1:11434"):
-        if not re.match(r"^http://(127\.0\.0\.1|localhost)(:\d+)?$", host):
-            raise AIError("Local LLM host must be localhost - Space Finder never goes online.")
-        self.model, self.host = model, host
+    def __init__(self, model: str = "", host: str = "http://127.0.0.1:11434"):
+        from .brain import BrainError, OllamaBrain
+        try:
+            b = OllamaBrain(model, host, require_gpu=False)
+        except BrainError as e:
+            raise AIError(str(e))
+        self.host = b.host
+        if not model:
+            try:
+                model = b.pick()
+            except BrainError as e:
+                raise AIError(str(e))
+        self.model = model
         self.name = f"Local LLM: {model} (offline)"
 
     def _post(self, path: str, payload: dict, timeout: float = 600) -> dict:
@@ -237,6 +246,7 @@ class LocalLLM:
         out = self._post("/api/chat", {
             "model": self.model, "stream": False, "format": schema,
             "options": {"temperature": 0},
+            "think": False,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
         })
         try:

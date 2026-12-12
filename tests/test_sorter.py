@@ -1,242 +1,257 @@
+"""AI organizer tests against a fake Ollama server on 127.0.0.1 (no real model needed)."""
+import base64
 import io
+import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
 import zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 try:
-    import cv2  # noqa: F401
+    import cv2
     import numpy as np
-    import onnxruntime  # noqa: F401
-    from PIL import Image, ImageDraw
+    from PIL import Image
     HAVE_LIBS = True
 except ImportError:
     HAVE_LIBS = False
 
-from spacefinder import organizer, sorter, vision  # noqa: E402
+from spacefinder import brain, organizer, sorter  # noqa: E402
+
+# What the fake model answers, by item name: (main, sub, series, adult_type, name, rename, extension, leave)
+ANSWERS = {
+    "a83f0c9e12d4b7aa.jpg": ("Pictures", "Wallpapers", "", "none", "Mountain lake at dawn", True, "", False),
+    "anime_wall.png": ("Pictures", "Anime Wallpapers", "", "hentai", "Anime girl", False, "", False),
+    "mystery": ("Pictures", "Photos", "", "none", "Beach", False, ".jpg", False),
+    "Show.Name.S01E02.avi": ("Videos", "TV Shows", "Show Name", "none", "Show Name S01E02", False, "", False),
+    "ABCD-123.avi": ("Videos", "Clips", "", "porn", "Clip", False, "", False),
+    "Some Story vol 3.cbz": ("Comics & Manga", "Manga", "Some Story", "none", "Some Story Vol 3", False, "", False),
+    "doujin.cbz": ("Comics & Manga", "Manga 18p", "", "hentai", "Doujin", False, "", False),
+    "notes.txt": ("Documents", "Notes", "Some Story", "none", "Shopping notes", False, "", False),
+    "New folder": ("Videos", "TV Shows", "", "none", "Cool Show", True, "", False),
+    "myproject": ("Code", "Projects", "", "none", "myproject", False, "", True),
+}
 
 
-def photo(w, h, seed=0):
-    """Photo-like image: smooth gradients + noise."""
+class FakeOllama(BaseHTTPRequestHandler):
+    vram = 6_000_000_000
+    chats: list = []
+
+    def log_message(self, *a):
+        pass
+
+    def _send(self, obj, code=200):
+        b = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+    def do_GET(self):
+        if self.path == "/api/tags":
+            self._send({"models": [{"name": "llama3.2:3b"}, {"name": "qwen3.5:9b"}]})
+        elif self.path == "/api/ps":
+            self._send({"models": [{"name": "qwen3.5:9b", "model": "qwen3.5:9b", "size": 6_000_000_000,
+                                    "size_vram": self.vram}]})
+        else:
+            self._send({}, 404)
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])) or b"{}")
+        if self.path == "/api/show":
+            caps = ["completion", "vision"] if body["model"].startswith("qwen") else ["completion"]
+            self._send({"capabilities": caps})
+        elif self.path == "/api/generate":
+            self._send({"done": True})
+        elif self.path == "/api/chat":
+            FakeOllama.chats.append(body)
+            text = body["messages"][-1]["content"]
+            first = text.splitlines()[0].split(": ", 1)[1]
+            m, s, se, at, n, rn, ext, lv = ANSWERS.get(first, ("Other", "Misc", "", "none", "", False, "", False))
+            ans = {"seen": f"looks like {first}", "main": m, "sub": s, "series": se, "adult": at != "none",
+                   "adult_type": at, "name": n, "rename": rn, "extension": ext, "leave": lv}
+            self._send({"message": {"role": "assistant", "content": json.dumps(ans)}})
+        else:
+            self._send({}, 404)
+
+
+def start_server():
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), FakeOllama)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, f"http://127.0.0.1:{srv.server_address[1]}"
+
+
+def img(w, h, seed=0):
     rng = np.random.default_rng(seed)
-    y, x = np.mgrid[0:h, 0:w]
-    a = np.stack([(x / w * 200 + 30), (y / h * 180 + 40), ((x + y) / (w + h) * 160 + 60)], -1)
-    a += rng.normal(0, 18, a.shape)
-    return Image.fromarray(np.clip(a, 0, 255).astype("uint8"))
+    return Image.fromarray(rng.integers(0, 255, (h, w, 3), dtype=np.uint8))
 
 
-def cartoon(w, h):
-    im = Image.new("RGB", (w, h), "#9fd7ff")
-    d = ImageDraw.Draw(im)
-    s = min(w, h)
-    cx, cy = w // 2, h // 2
-    d.ellipse((cx - s // 4, cy - s // 4, cx + s // 4, cy + s // 4), fill="#ffe0c8", outline="black", width=max(3, s // 80))
-    d.ellipse((cx - s // 8, cy - s // 12, cx - s // 20, cy), fill="#3366ff", outline="black", width=3)
-    d.ellipse((cx + s // 20, cy - s // 12, cx + s // 8, cy), fill="#3366ff", outline="black", width=3)
-    d.polygon([(cx - s // 3, cy - s // 5), (cx, cy - s // 2), (cx + s // 3, cy - s // 5)], fill="#ff5fa0", outline="black")
-    d.rectangle((0, h - h // 6, w, h), fill="#5bc35b")
-    return im
-
-
-def page(w=800, h=1200, gray=True, seed=0):
-    im = photo(w, h, seed)
-    return im.convert("L").convert("RGB") if gray else im
-
-
-def save(img, path, **kw):
+def make_video(path, frames=30, size=(320, 180)):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    img.save(path, **kw)
-
-
-def make_video(path, frames=40, size=(640, 360), seed=0):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    fourcc = cv2.VideoWriter_fourcc(*("MJPG" if path.endswith(".avi") else "mp4v"))
-    vw = cv2.VideoWriter(path, fourcc, 10, size)
+    vw = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"MJPG"), 10, size)
     for i in range(frames):
-        im = np.array(photo(size[0], size[1], seed + i))[:, :, ::-1]
-        vw.write(np.ascontiguousarray(im))
+        vw.write(np.ascontiguousarray(np.array(img(*size, i))[:, :, ::-1]))
     vw.release()
 
 
-def make_cbz(path, pages):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+def make_cbz(path, n=10):
     with zipfile.ZipFile(path, "w") as z:
-        for i, p in enumerate(pages):
+        for i in range(n):
             b = io.BytesIO()
-            p.save(b, "JPEG", quality=80)
+            img(300, 450, i).save(b, "JPEG")
             z.writestr(f"{i:03d}.jpg", b.getvalue())
 
 
-@unittest.skipUnless(HAVE_LIBS, "needs onnxruntime, opencv, pillow, numpy")
-class SorterTests(unittest.TestCase):
+class HostTests(unittest.TestCase):
+    def test_only_local_hosts(self):
+        for bad in ("http://example.com:11434", "http://8.8.8.8:11434", "https://api.ollama.com"):
+            with self.assertRaises(brain.BrainError):
+                brain.check_host(bad)
+        self.assertEqual(brain.check_host("127.0.0.1"), "http://127.0.0.1:11434")
+        self.assertEqual(brain.check_host("http://192.168.1.20:11434/"), "http://192.168.1.20:11434")
+        self.assertEqual(brain.check_host("http://localhost:8080"), "http://localhost:8080")
+
+    def test_ollama_not_running(self):
+        b = brain.OllamaBrain(host="http://127.0.0.1:9")
+        with self.assertRaises(brain.BrainError):
+            b.load()
+
+
+@unittest.skipUnless(HAVE_LIBS, "needs opencv, pillow, numpy")
+class AISorterTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         os.environ["APPDATA"] = tempfile.mkdtemp()
+        cls.srv, cls.host = start_server()
         cls.d = d = tempfile.mkdtemp()
         j = lambda *a: os.path.join(d, *a)
-        save(photo(3840, 2160), j("a83f0c9e12d4b7aa.jpg"), quality=85)            # wallpaper, hash name
-        save(cartoon(1920, 1080), j("anime_girl_wallpaper.png"))
-        save(photo(1920, 1080, 3), j("Screenshot 2024-05-01.png"))
-        ex = Image.Exif()
-        ex[271], ex[272], ex[306] = "Canon", "EOS R6", "2023:07:04 18:30:12"
-        save(photo(1200, 800, 4), j("IMG_4411.JPG"), exif=ex, quality=85)
-        save(photo(900, 1200, 5), j("bikini_set_01.jpg"), quality=85)               # gravure by name
-        with open(j("mystery"), "wb") as f:                                         # no extension, a JPEG
-            b = io.BytesIO()
-            photo(640, 480, 6).save(b, "JPEG")
-            f.write(b.getvalue())
-        make_video(j("Show.Name.S01E02.720p.avi"))
-        make_video(j("[SubsPlease] Frieren - 05 (1080p) [ABCD1234].avi"))
-        make_video(j("Some.Movie.2019.1080p.BluRay.x264.avi"))
-        make_video(j("ABCD-123.avi"))                                               # adult product code
-        make_video(j("VID_20230101_101010.avi"))
-        make_video(j("Artist - Song (Official Music Video).avi"), frames=12)
-        make_video(j("[Studio] hentai OVA - 02 [720p].avi"), frames=12)
-        make_cbz(j("Batman 001.cbz"), [page(gray=False, seed=i) for i in range(10)])
-        make_cbz(j("Some Story vol 3.cbz"), [page(gray=True, seed=i) for i in range(10)])
-        make_cbz(j("[Artist] hentai doujin.cbz"), [page(gray=True, seed=i) for i in range(10)])
-        make_cbz(j("Tower Webtoon ch 12.cbz"), [page(700, 2600, gray=False, seed=i) for i in range(6)])
-        with open(j("invoice_2024.pdf"), "wb") as f:
-            f.write(b"%PDF-1.4\n%%EOF")
-        with open(j("notes.txt"), "w") as f:
-            f.write("hello")
-        # folders
-        for e in (1, 2, 3):
-            make_video(j("New folder", f"Cool.Show.S02E0{e}.avi"), frames=12, seed=e)
-        for i in range(10):
-            save(page(gray=True, seed=i), j("ch12", f"{i:03d}.jpg"), quality=80)
-        for i in range(4):
-            save(photo(2560, 1440, i), j("asdf", f"w{i}.jpg"), quality=80)
-        os.makedirs(j("myproject", ".git"))
-        with open(j("myproject", "main.py"), "w") as f:
-            f.write("print(1)")
-        os.makedirs(j("Pictures"))   # library folder - must not be moved
-
-        cls.plan = organizer.build_plan(d, include_folders=True)
-        sorter.DeepSorter(rename_meaningless=True).run(cls.plan)
-        cls.by = {p.name: p for p in cls.plan}
-
-    def cat(self, name):
-        return self.by[name].category
-
-    def test_model_loads_and_reads_photos_as_neutral(self):
-        m = vision.VisionModel()
-        p = m.classify(photo(640, 480, 9))
-        self.assertGreater(p.neutral + p.drawings, 0.5)
-        self.assertLess(p.explicit, 0.5)
-
-    def test_pictures(self):
-        self.assertEqual(self.cat("a83f0c9e12d4b7aa.jpg"), "Pictures/Wallpapers")
-        self.assertEqual(self.by["a83f0c9e12d4b7aa.jpg"].new_name, "Wallpaper 3840x2160.jpg")
-        self.assertEqual(self.cat("anime_girl_wallpaper.png"), "Pictures/Anime Wallpapers")
-        self.assertEqual(self.cat("Screenshot 2024-05-01.png"), "Pictures/Screenshots")
-        self.assertEqual(self.cat("IMG_4411.JPG"), "Pictures/Camera Photos")
-        self.assertEqual(self.cat("bikini_set_01.jpg"), "Pictures/Photos 18p")
-
-    def test_unknown_file_gets_extension(self):
-        self.assertEqual(self.by["mystery"].new_name, "mystery.jpg")
-        self.assertTrue(self.cat("mystery").startswith("Pictures/"))
-
-    def test_videos(self):
-        self.assertEqual(self.cat("Show.Name.S01E02.720p.avi"), "Videos/TV Shows/Show Name")
-        self.assertEqual(self.cat("[SubsPlease] Frieren - 05 (1080p) [ABCD1234].avi"), "Videos/Anime/Frieren")
-        self.assertEqual(self.cat("Some.Movie.2019.1080p.BluRay.x264.avi"), "Videos/Movies")
-        self.assertEqual(self.by["Some.Movie.2019.1080p.BluRay.x264.avi"].new_name, "Some Movie (2019).avi")
-        self.assertEqual(self.cat("ABCD-123.avi"), "Videos/Clips 18p")
-        self.assertEqual(self.cat("VID_20230101_101010.avi"), "Videos/Camera Videos")
-        self.assertEqual(self.cat("Artist - Song (Official Music Video).avi"), "Videos/Music Videos")
-        self.assertEqual(self.cat("[Studio] hentai OVA - 02 [720p].avi"), "Videos/Anime 18p/hentai OVA")
-
-    def test_comics(self):
-        self.assertEqual(self.cat("Batman 001.cbz"), "Comics & Manga/Comics")
-        self.assertEqual(self.cat("Some Story vol 3.cbz"), "Comics & Manga/Manga")
-        self.assertEqual(self.cat("[Artist] hentai doujin.cbz"), "Comics & Manga/Manga 18p")
-        self.assertEqual(self.cat("Tower Webtoon ch 12.cbz"), "Comics & Manga/Webtoons")
-
-    def test_documents(self):
-        self.assertEqual(self.cat("invoice_2024.pdf"), "Documents/Invoices & Receipts")
-        self.assertEqual(self.cat("notes.txt"), "Documents/Word & Text")
-
-    def test_folders(self):
-        self.assertEqual(self.cat("New folder"), "Videos/TV Shows")
-        self.assertEqual(self.by["New folder"].new_name, "Cool Show")
-        self.assertEqual(self.cat("ch12"), "Comics & Manga/Manga")
-        self.assertEqual(self.cat("asdf"), "Pictures/Wallpapers")
-        self.assertEqual(self.by["asdf"].new_name, "Wallpaper Pack (4)")
-        self.assertFalse(self.by["myproject"].include)
-        self.assertNotIn("Pictures", self.by)
-
-    def test_apply_and_undo_nested(self):
-        d = tempfile.mkdtemp()
-        make_video(os.path.join(d, "Show.Name.S01E01.avi"), frames=10)
-        os.makedirs(os.path.join(d, "New folder"))
+        img(1920, 1080).save(j("a83f0c9e12d4b7aa.jpg"))
+        img(800, 600, 1).save(j("anime_wall.png"))
+        b = io.BytesIO()
+        img(640, 480, 2).save(b, "JPEG")
+        open(j("mystery"), "wb").write(b.getvalue())
+        make_video(j("Show.Name.S01E02.avi"))
+        make_video(j("ABCD-123.avi"))
+        make_cbz(j("Some Story vol 3.cbz"))
+        make_cbz(j("doujin.cbz"))
+        open(j("notes.txt"), "w").write("milk, eggs, bread")
+        open(j("weird.bin"), "wb").write(os.urandom(300))
         for e in (1, 2):
-            make_video(os.path.join(d, "New folder", f"X.S01E0{e}.avi"), frames=10)
-        plan = organizer.build_plan(d, include_folders=True)
-        sorter.DeepSorter().run(plan)
-        moved, errors, log = organizer.apply_plan(d, plan)
-        self.assertEqual((moved, errors), (2, []))
-        self.assertTrue(os.path.exists(os.path.join(d, "Videos", "TV Shows", "Show Name", "Show.Name.S01E01.avi")))
-        self.assertTrue(os.path.isdir(os.path.join(d, "Videos", "TV Shows", "X")))
+            make_video(j("New folder", f"Cool.Show.S02E0{e}.avi"), frames=12)
+        os.makedirs(j("myproject", ".git"))
+        open(j("myproject", "main.py"), "w").write("print(1)")
+        FakeOllama.chats.clear()
+        cls.plan = organizer.build_plan(d, include_folders=True)
+        cls.ai = sorter.AISorter(brain.OllamaBrain(host=cls.host), rename_meaningless=True)
+        cls.ai.run(cls.plan)
+        cls.by = {p.name: p for p in cls.plan}
+        cls.first_run = list(FakeOllama.chats)
+        cls.req = {json.loads(json.dumps(c))["messages"][-1]["content"].splitlines()[0].split(": ", 1)[1]: c
+                   for c in cls.first_run}
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+
+    def test_model_on_gpu(self):
+        self.assertEqual(self.ai.brain.model, "qwen3.5:9b")     # qwen3.5 preferred over others
+        self.assertTrue(self.ai.brain.vision)
+        self.assertIn("on GPU", self.ai.model_status)
+
+    def test_every_item_decided_by_ai(self):
+        self.assertEqual(len(self.first_run), len(self.plan))
+        for c in self.first_run:
+            self.assertEqual(c["model"], "qwen3.5:9b")
+            self.assertIs(c["think"], False)
+            self.assertEqual(c["format"]["required"], sorter.SCHEMA["required"])
+        self.assertTrue(all(p.source == "ai" and p.reason.startswith("AI:") for p in self.plan))
+
+    def test_model_sees_the_content(self):
+        for name in ("a83f0c9e12d4b7aa.jpg", "mystery", "Show.Name.S01E02.avi", "doujin.cbz", "New folder"):
+            images = self.req[name]["messages"][-1].get("images", [])
+            self.assertEqual(len(images), 1, name)
+            Image.open(io.BytesIO(base64.b64decode(images[0]))).verify()
+        self.assertIn("frames from across the video", self.req["Show.Name.S01E02.avi"]["messages"][-1]["content"])
+        self.assertIn("milk, eggs", self.req["notes.txt"]["messages"][-1]["content"])
+        self.assertIn("file header says: .jpg", self.req["mystery"]["messages"][-1]["content"])
+        self.assertIn("Cool.Show.S02E01.avi", self.req["New folder"]["messages"][-1]["content"])
+        self.assertIn("Notable files: .git", self.req["myproject"]["messages"][-1]["content"])
+
+    def test_destinations(self):
+        c = lambda n: self.by[n].category
+        self.assertEqual(c("a83f0c9e12d4b7aa.jpg"), "Pictures/Wallpapers")
+        self.assertEqual(c("anime_wall.png"), "Pictures/Anime Wallpapers 18p")
+        self.assertEqual(c("Show.Name.S01E02.avi"), "Videos/TV Shows/Show Name")
+        self.assertEqual(c("ABCD-123.avi"), "Videos/Clips 18p")
+        self.assertEqual(c("Some Story vol 3.cbz"), "Comics & Manga/Manga/Some Story")
+        self.assertEqual(c("doujin.cbz"), "Comics & Manga/Manga 18p")      # "Manga 18p" from AI not doubled
+        self.assertEqual(c("notes.txt"), "Documents/Notes")                 # no series outside media
+        self.assertEqual(c("weird.bin"), "Other/Misc")
+        self.assertEqual(c("New folder"), "Videos/TV Shows")
+        self.assertFalse(self.by["myproject"].include)
+        self.assertEqual(self.by["anime_wall.png"].adult, "Hentai")
+        self.assertEqual(self.by["ABCD-123.avi"].adult, "Adult")
+
+    def test_names(self):
+        n = lambda k: self.by[k].new_name
+        self.assertEqual(n("a83f0c9e12d4b7aa.jpg"), "Mountain lake at dawn.jpg")
+        self.assertEqual(n("mystery"), "mystery.jpg")
+        self.assertEqual(n("New folder"), "Cool Show")
+        self.assertEqual(n("anime_wall.png"), "")                            # AI said keep the name
+
+    def test_apply_and_undo(self):
+        plan = self._copy_plan()
+        moved, errors, log = organizer.apply_plan(self.d2, plan)
+        self.assertEqual(errors, [])
+        self.assertTrue(os.path.exists(os.path.join(self.d2, "Videos", "TV Shows", "Cool Show", "Cool.Show.S02E01.avi")))
+        self.assertTrue(os.path.exists(os.path.join(self.d2, "Pictures", "Anime Wallpapers 18p", "anime_wall 18p.png")))
         organizer.undo(log)
-        self.assertEqual(sorted(os.listdir(d)), ["New folder", "Show.Name.S01E01.avi"])
+        self.assertIn("New folder", os.listdir(self.d2))
+        self.assertIn("anime_wall.png", os.listdir(self.d2))
+
+    def _copy_plan(self):
+        import shutil
+        self.d2 = tempfile.mkdtemp()
+        shutil.copytree(self.d, self.d2, dirs_exist_ok=True)
+        plan = organizer.build_plan(self.d2, include_folders=True)
+        s = sorter.AISorter(brain.OllamaBrain(host=self.host), rename_meaningless=True, tag_names=True)
+        s.run(plan)
+        return plan
+
+    def test_cpu_only_is_refused(self):
+        FakeOllama.vram = 0
+        try:
+            with self.assertRaises(brain.BrainError) as cm:
+                brain.OllamaBrain(host=self.host).load()
+            self.assertIn("CPU", str(cm.exception))
+        finally:
+            FakeOllama.vram = 6_000_000_000
 
 
-class AdultLogicTests(unittest.TestCase):
-    """Decision rules on model scores (no model needed)."""
-
+class PathTests(unittest.TestCase):
     def setUp(self):
-        self.s = sorter.DeepSorter(use_vision=False)
-
-    def test_thresholds(self):
-        P = vision.Probs
-        self.assertEqual(self.s.adult_from_probs(P(0.1, 0.7, 0.1, 0.05, 0.05)), "Hentai")
-        self.assertEqual(self.s.adult_from_probs(P(0.0, 0.1, 0.1, 0.75, 0.05)), "Adult")
-        self.assertEqual(self.s.adult_from_probs(P(0.0, 0.0, 0.2, 0.05, 0.75)), "Gravure")
-        self.assertEqual(self.s.adult_from_probs(P(0.8, 0.1, 0.1, 0.0, 0.0)), "")
-        self.assertEqual(self.s.adult_from_probs(P(0.0, 0.0, 0.95, 0.03, 0.02)), "")
-
-    def test_video_needs_several_frames(self):
-        P = vision.Probs
-        safe = [P(0, 0, 0.95, 0.03, 0.02)] * 7
-        one_bad = safe + [P(0, 0.05, 0.1, 0.8, 0.05)]
-        self.assertEqual(self.s.aggregate(one_bad)[0], "")       # a single odd frame isn't enough
-        many_bad = [P(0, 0.05, 0.1, 0.8, 0.05)] * 4 + safe[:4]
-        self.assertEqual(self.s.aggregate(many_bad)[0], "Adult")
+        self.s = sorter.AISorter(brain.OllamaBrain())
 
     def test_tag_and_root(self):
         self.assertEqual(self.s.path("Pictures", "Wallpapers", "Hentai"), "Pictures/Wallpapers 18p")
         self.assertEqual(self.s.path("Videos", "Anime", "Hentai", "Show"), "Videos/Anime 18p/Show")
         self.assertEqual(self.s.path("Videos", "Anime"), "Videos/Anime")
-        top = sorter.DeepSorter(use_vision=False, place="top")
+        top = sorter.AISorter(brain.OllamaBrain(), place="top")
         self.assertEqual(top.path("Videos", "Music Videos", "Adult"), "Videos 18p/Music Videos")
-        root = sorter.DeepSorter(use_vision=False, tag="18+", place="root")
+        root = sorter.AISorter(brain.OllamaBrain(), tag="18+", place="root")
         self.assertEqual(root.path("Videos", "Movies", "Adult"), "18+/Videos/Movies")
 
-    def test_tag_names(self):
-        s = sorter.DeepSorter(use_vision=False, tag_names=True)
+    def test_tagged_name(self):
         mk = lambda n, d=False, new="": organizer.PlanItem("x/" + n, n, 1, "Other", is_dir=d, new_name=new)
-        self.assertEqual(s.tagged_name(mk("clip.mp4")), "clip 18p.mp4")
-        self.assertEqual(s.tagged_name(mk("a83f.jpg", new="Wallpaper 3840x2160.jpg")), "Wallpaper 3840x2160 18p.jpg")
-        self.assertEqual(s.tagged_name(mk("My Set", d=True)), "My Set 18p")
-        self.assertEqual(s.tagged_name(mk("clip 18p.mp4")), "")          # already tagged: keep name
-        d = tempfile.mkdtemp()
-        open(os.path.join(d, "ABCD-123.mp4"), "wb").close()
-        open(os.path.join(d, "holiday.mp4"), "wb").close()
-        plan = organizer.build_plan(d)
-        s.run(plan)
-        names = {p.name: p.new_name for p in plan}
-        self.assertEqual(names, {"ABCD-123.mp4": "ABCD-123 18p.mp4", "holiday.mp4": ""})
-
-    def test_names(self):
-        self.assertEqual(self.s.adult_from_name("SSIS-123", video=True), "Adult")
-        self.assertEqual(self.s.adult_from_name("IMG-1234", video=True), "")
-        self.assertEqual(self.s.adult_from_name("family vacation"), "")
-        self.assertTrue(sorter.is_meaningless("New folder (3)"))
-        self.assertFalse(sorter.is_meaningless("Holiday 2023"))
+        self.assertEqual(self.s.tagged_name(mk("clip.mp4")), "clip 18p.mp4")
+        self.assertEqual(self.s.tagged_name(mk("a.jpg", new="Lake.jpg")), "Lake 18p.jpg")
+        self.assertEqual(self.s.tagged_name(mk("My Set", d=True)), "My Set 18p")
+        self.assertEqual(self.s.tagged_name(mk("clip 18p.mp4")), "")
 
 
 if __name__ == "__main__":

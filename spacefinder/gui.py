@@ -14,7 +14,7 @@ from tkinter import font as tkfont
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from . import APP_NAME, __version__
-from . import ai, duplicates, junk, organizer, sorter, system_clean
+from . import ai, brain, duplicates, junk, organizer, sorter, system_clean
 from .utils import (IS_WINDOWS, app_data_dir, delete_path, disk_usage, human_size, is_admin,
                     is_protected)
 
@@ -55,22 +55,25 @@ def enable_dpi_awareness() -> None:
             continue
 DEFAULT_SETTINGS = {
     "engine": "builtin",          # builtin | ollama
-    "ollama_model": "llama3.2:3b",
+    "ollama_model": "",            # "" = pick automatically (prefers qwen3.5)
+    "ollama_host": "http://127.0.0.1:11434",
     "recycle": True,              # user files go to Recycle Bin (reversible)
     "include_hidden": False,
     "auto_review": True,
     "deep_zip": False,
     "skip_shortcuts": True,
     "ui_zoom": 1.25,
-    "org_deep": True,              # organizer: local AI looks inside files
     "org_folders": True,           # organizer: also sort & name sub-folders
     "org_fix_ext": True,
     "org_rename": False,
     "adult_tag": "18p",
     "adult_place": "sub",
-    "tag_names": False,            # also add the tag to the end of each tagged file / folder name          # sub: Anime + Anime 18p | top: Videos + Videos 18p | root: one 18p folder
+    "tag_names": False,            # also add the tag to the end of each tagged file / folder name
     "sensitivity": "Balanced",
 }
+
+
+AUTO_MODEL = "Auto (prefer qwen3.5)"
 
 
 def load_settings() -> dict:
@@ -85,6 +88,9 @@ def load_settings() -> dict:
         if s.get("adult_tag") == "18+":
             s["adult_tag"] = "18p"
     s.pop("adult_root", None)
+    s.pop("org_deep", None)
+    if s.get("ollama_model") == "llama3.2:3b":     # old default -> auto (qwen3.5)
+        s["ollama_model"] = ""
     s.setdefault("adult_place", "sub")
     return s
 
@@ -560,17 +566,19 @@ class OrganizerTab(ttk.Frame):
         box.pack(fill="x", pady=(8, 2))
         r1 = ttk.Frame(box)
         r1.pack(fill="x")
-        self.deep = tk.BooleanVar(value=s["org_deep"])
-        ttk.Radiobutton(r1, text="\U0001F9E0 Deep AI sort - looks inside pictures, videos & comics (local AI, offline)",
-                        variable=self.deep, value=True, command=self.save_opts).pack(side="left")
-        ttk.Radiobutton(r1, text="Quick sort - file names & types only", variable=self.deep, value=False,
-                        command=self.save_opts).pack(side="left", padx=(16, 0))
+        ttk.Label(r1, text="\U0001F9E0 Local AI model (runs on your GPU via Ollama):").pack(side="left")
+        self.ai_model = tk.StringVar(value=s["ollama_model"] or AUTO_MODEL)
+        self.ai_cb = ttk.Combobox(r1, textvariable=self.ai_model, values=[AUTO_MODEL], width=26)
+        self.ai_cb.pack(side="left", padx=6)
+        self.ai_cb.bind("<<ComboboxSelected>>", lambda _e: self.save_opts())
+        self.ai_cb.bind("<FocusOut>", lambda _e: self.save_opts())
+        ttk.Button(r1, text="Detect / load on GPU", command=self.detect_models).pack(side="left")
         r2 = ttk.Frame(box)
         r2.pack(fill="x", pady=(4, 0))
         self.folders_v = tk.BooleanVar(value=s["org_folders"])
         self.fix_ext = tk.BooleanVar(value=s["org_fix_ext"])
         self.rename = tk.BooleanVar(value=s["org_rename"])
-        for text, var in [("Also sort sub-folders (identify & name unknown folders)", self.folders_v),
+        for text, var in [("Also sort sub-folders (AI identifies & names unknown folders)", self.folders_v),
                           ("Add missing file extensions", self.fix_ext),
                           ("Rename meaningless / messy names (e.g. a83f0c9e.jpg, New folder (3))", self.rename)]:
             ttk.Checkbutton(r2, text=text, variable=var, command=self.save_opts).pack(side="left", padx=(0, 14))
@@ -600,8 +608,8 @@ class OrganizerTab(ttk.Frame):
         cb = ttk.Combobox(r3, textvariable=self.sens, values=list(sorter.SENSITIVITY), state="readonly", width=20)
         cb.pack(side="left", padx=4)
         cb.bind("<<ComboboxSelected>>", lambda _e: self.save_opts())
-        self.model_lbl = ttk.Label(r1, text="", foreground=MUTED)
-        self.model_lbl.pack(side="right", padx=4)
+        self.model_lbl = ttk.Label(r1, text="Not loaded yet", foreground=MUTED)
+        self.model_lbl.pack(side="left", padx=10)
 
         tb = toolbar(self)
         ttk.Button(tb, text="\U0001F50D Preview plan", style="Accent.TButton", command=self.preview).pack(side="left")
@@ -629,7 +637,8 @@ class OrganizerTab(ttk.Frame):
 
     def save_opts(self):
         s = self.app.settings
-        s.update(org_deep=self.deep.get(), org_folders=self.folders_v.get(), org_fix_ext=self.fix_ext.get(),
+        m = self.ai_model.get().strip()
+        s.update(ollama_model="" if m in ("", AUTO_MODEL) else m, org_folders=self.folders_v.get(), org_fix_ext=self.fix_ext.get(),
                  org_rename=self.rename.get(), adult_tag=self.tag.get().strip() or "18p",
                  adult_place=sorter.PLACEMENTS.get(self.place.get(), "sub"), sensitivity=self.sens.get(),
                  tag_names=self.tag_names.get())
@@ -654,26 +663,51 @@ class OrganizerTab(ttk.Frame):
 
         def job():
             plan = organizer.build_plan(folder, skip_shortcuts=s["skip_shortcuts"],
-                                        include_folders=s["org_folders"] and s["org_deep"])
-            status = ""
-            if plan and s["org_deep"]:
-                w.progress("Loading local AI model...")
-                ds = sorter.DeepSorter(use_vision=True, tag=s["adult_tag"], place=s["adult_place"], tag_names=s["tag_names"],
-                                       sensitivity=s["sensitivity"], fix_extensions=s["org_fix_ext"],
-                                       rename_meaningless=s["org_rename"])
-                status = ds.model_status
-                ds.run(plan, progress=lambda t, n: w.progress(t), cancelled=w.cancelled)
-            elif plan:
-                w.progress("Working out smart categories...")
-                self.app.engine().categorize(plan, organizer.existing_subfolders(folder),
-                                             lambda a, b: w.progress(f"Categorizing {a}/{b}"))
-            return plan, status
-        w.run("Building plan...", job, self.show_result)
+                                        include_folders=s["org_folders"])
+            if not plan:
+                return plan, ""
+            w.progress("Connecting to the local AI (Ollama)...")
+            b = brain.OllamaBrain(s["ollama_model"], s.get("ollama_host", brain.DEFAULT_HOST))
+            ds = sorter.AISorter(b, tag=s["adult_tag"], place=s["adult_place"], tag_names=s["tag_names"],
+                                 sensitivity=s["sensitivity"], fix_extensions=s["org_fix_ext"],
+                                 rename_meaningless=s["org_rename"])
+            ds.run(plan, progress=lambda t, n: w.progress(t), cancelled=w.cancelled)
+            return plan, ds.model_status
+
+        def failed(e):
+            self.model_lbl.config(text="Local AI not available", foreground=BAD)
+            messagebox.showerror(APP_NAME, f"{e}\n\nThe organizer uses only your local AI model - nothing is "
+                                           "sorted without it.\n\nSetup (one time):\n"
+                                           "1. Install Ollama (ollama.com)\n"
+                                           "2. In a terminal:  ollama pull qwen3.5\n"
+                                           "3. Click 'Detect / load on GPU'.")
+        w.run("Building plan...", job, self.show_result, failed)
+
+    def detect_models(self):
+        s = self.app.settings
+        self.save_opts()
+
+        def job():
+            b = brain.OllamaBrain(s["ollama_model"], s.get("ollama_host", brain.DEFAULT_HOST))
+            names = b.models()
+            b.load()
+            return names, b
+
+        def done(res):
+            names, b = res
+            self.ai_cb["values"] = [AUTO_MODEL] + names
+            self.model_lbl.config(text=b.status, foreground=GOOD if b.gpu_share >= 0.99 else WARN)
+            self.app.set_status(f"Local AI ready: {b.status}")
+
+        def failed(e):
+            self.model_lbl.config(text=str(e)[:90], foreground=BAD)
+            messagebox.showerror(APP_NAME, str(e))
+        self.app.worker.run("Loading the local AI model on the GPU...", job, done, failed)
 
     def show_result(self, res):
         plan, status = res
         if status:
-            self.model_lbl.config(text=status, foreground=GOOD if "active" in status else WARN)
+            self.model_lbl.config(text=status, foreground=GOOD if " on GPU " in status else WARN)
         self.show(plan)
 
     @staticmethod
@@ -1061,23 +1095,31 @@ class SettingsTab(ttk.Frame):
         ttk.Label(zrow, text="Text, buttons and lists get bigger. Shortcut: Ctrl + / Ctrl -",
                   foreground=MUTED).pack(side="left")
 
-        ttk.Label(self, text="Smart engine (offline AI)", style="H2.TLabel").pack(anchor="w")
-        self.engine = tk.StringVar(value=s["engine"])
-        ttk.Radiobutton(self, text="Built-in Smart Engine - instant, no setup, works on any PC (recommended)",
-                        variable=self.engine, value="builtin", command=self.save).pack(anchor="w", pady=2)
-        ttk.Radiobutton(self, text="Local LLM via Ollama installed on this PC (slower, needs a downloaded model)",
-                        variable=self.engine, value="ollama", command=self.save).pack(anchor="w", pady=2)
+        ttk.Label(self, text="Local AI (Ollama on this PC's GPU)", style="H2.TLabel").pack(anchor="w")
+        ttk.Label(self, text="The organizer is sorted 100% by this local model (e.g. Qwen 3.5). "
+                             "Install once:  ollama pull qwen3.5", foreground=MUTED).pack(anchor="w", padx=24)
         row = ttk.Frame(self)
         row.pack(anchor="w", padx=24, pady=4)
-        ttk.Label(row, text="Model:").pack(side="left")
-        self.model = tk.StringVar(value=s["ollama_model"])
-        self.model_cb = ttk.Combobox(row, textvariable=self.model, width=28)
+        ttk.Label(row, text="Ollama address:").pack(side="left")
+        self.host = tk.StringVar(value=s.get("ollama_host", brain.DEFAULT_HOST))
+        he = ttk.Entry(row, textvariable=self.host, width=28)
+        he.pack(side="left", padx=6)
+        he.bind("<FocusOut>", lambda e: self.save())
+        ttk.Label(row, text="Model:").pack(side="left", padx=(10, 0))
+        self.model = tk.StringVar(value=s["ollama_model"] or AUTO_MODEL)
+        self.model_cb = ttk.Combobox(row, textvariable=self.model, values=[AUTO_MODEL], width=26)
         self.model_cb.pack(side="left", padx=6)
         self.model_cb.bind("<<ComboboxSelected>>", lambda e: self.save())
         self.model_cb.bind("<FocusOut>", lambda e: self.save())
         ttk.Button(row, text="Detect local models", command=self.detect).pack(side="left")
-        ttk.Label(self, text="Space Finder only ever talks to 127.0.0.1 (this computer). No data leaves your PC.",
+        ttk.Label(self, text="Only this PC or your home network is allowed - no data ever goes to the internet.",
                   foreground=MUTED).pack(anchor="w", padx=24)
+        self.engine = tk.StringVar(value=s["engine"])
+        ttk.Label(self, text="Junk Finder review:").pack(anchor="w", padx=24, pady=(8, 0))
+        ttk.Radiobutton(self, text="Built-in safety rules (instant)", variable=self.engine, value="builtin",
+                        command=self.save).pack(anchor="w", padx=40)
+        ttk.Radiobutton(self, text="Also ask the local AI model", variable=self.engine, value="ollama",
+                        command=self.save).pack(anchor="w", padx=40)
 
         ttk.Label(self, text="Safety", style="H2.TLabel").pack(anchor="w", pady=(18, 0))
         self.bools = {}
@@ -1103,23 +1145,26 @@ class SettingsTab(ttk.Frame):
         self.app.restart()
 
     def detect(self):
-        try:
-            models = ai.LocalLLM().list_models()
-        except ai.AIError as e:
-            messagebox.showwarning(APP_NAME, f"{e}\n\nInstall Ollama, then (one time, while online or via USB)\n"
-                                             "run:  ollama pull llama3.2:3b")
-            return
-        self.model_cb["values"] = models
-        if models and self.model.get() not in models:
-            self.model.set(models[0])
         self.save()
-        messagebox.showinfo(APP_NAME, f"Found {len(models)} local model(s)." if models else
-                            "Ollama is running but has no models installed.")
+        try:
+            models = brain.OllamaBrain(host=self.host.get()).models()
+        except brain.BrainError as e:
+            messagebox.showwarning(APP_NAME, f"{e}\n\nInstall Ollama, then (one time) run:  ollama pull qwen3.5")
+            return
+        self.model_cb["values"] = [AUTO_MODEL] + models
+        messagebox.showinfo(APP_NAME, f"Found {len(models)} local model(s):\n" + "\n".join(models) if models else
+                            "Ollama is running but has no models. Run:  ollama pull qwen3.5")
 
     def save(self):
         s = self.app.settings
         s["engine"] = self.engine.get()
-        s["ollama_model"] = self.model.get().strip() or DEFAULT_SETTINGS["ollama_model"]
+        try:
+            s["ollama_host"] = brain.check_host(self.host.get())
+        except brain.BrainError as e:
+            messagebox.showerror(APP_NAME, str(e))
+            self.host.set(s.get("ollama_host", brain.DEFAULT_HOST))
+        m = self.model.get().strip()
+        s["ollama_model"] = "" if m in ("", AUTO_MODEL) else m
         for k, v in self.bools.items():
             s[k] = v.get()
         save_settings(s)
@@ -1261,7 +1306,7 @@ class App(tk.Tk):
     # ---- helpers used by tabs ----
     def engine(self):
         if self.settings["engine"] == "ollama":
-            return ai.LocalLLM(self.settings["ollama_model"])
+            return ai.LocalLLM(self.settings["ollama_model"], self.settings.get("ollama_host", brain.DEFAULT_HOST))
         return ai.SmartEngine()
 
     def goto(self, idx: int):

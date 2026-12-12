@@ -6,29 +6,40 @@
 |---|---|
 | **Dashboard** | Shows free space on each drive, with one-click Quick Clean |
 | **Junk & Corrupt Finder** | Finds empty files and folders, unfinished downloads (`.crdownload`, `.part`...), corrupt or truncated files (JPG, PNG, PDF, ZIP, DOCX/XLSX/PPTX, MP4, MP3...), zero-filled broken copies, Office lock files (`~$...`), broken shortcuts and Thumbs.db |
-| **File Organizer** | **Deep AI sort:** a local AI vision model looks *inside* pictures, videos and comics, then sorts everything into `Category / Sub-category` folders. Adult content is tagged (default tag `18+`). It also identifies unknown files and folders and suggests names. Preview first, **Undo** afterwards |
+| **File Organizer** | **AI sort:** your local AI model (e.g. Qwen 3.5 on your GPU) looks *inside* pictures, videos, comics and documents, then sorts everything into `Category / Sub-category` folders. Adult content is tagged (default tag `18p`). It also identifies unknown files and folders and suggests names. Preview first, **Undo** afterwards |
 | **Duplicates** | Finds byte-identical copies and keeps the "original" automatically (one copy is always kept) |
 | **System Cleaner** | Cleans user and Windows Temp, the Windows Update cache, Delivery Optimization, crash dumps and WER reports, the thumbnail cache, browser caches (Chrome, Edge, Brave, Firefox), shader caches, and optionally old logs, Prefetch and Windows.old. Also empties the **Recycle Bin** |
 
-## The offline "AI" (Smart Engine for junk review & quick sort)
-There are two engines, and both run on the PC itself:
+## The AI: your own model on your own GPU
+The File Organizer is sorted **100% by a local vision-language model**, for example **Qwen 3.5**, served by [Ollama](https://ollama.com) on your graphics card. There are no hand-written sorting rules and no CPU classifier. If the model isn't available, nothing is sorted.
 
-1. **Built-in Smart Engine** (the default). It needs no setup and is instant.
-   * **Junk review:** gives every finding a verdict of **Delete**, **Review** or **Keep**, with a reason.
-     * Files modified recently, and names that look important (`thesis`, `tax`, `passport`, `wedding`, `backup`...), are sent to Review.
-     * Folders that look like app or project structure (`src`, `assets`, `saves`...) are kept.
-     * Only items it is sure about are pre-selected for deletion.
-   * **Smart organizing:** goes beyond file types.
-     * It spots *Screenshots*, *Camera Photos*, *WhatsApp Media*, *Invoices & Receipts*, *Finance*, *School*, *Career*, *Installers* and *Wallpapers* from file-name patterns.
-     * Related files are grouped into project folders. For example, `Acme_report.docx`, `Acme_budget.xlsx` and `Acme_pitch.pptx` go into **Project - Acme**.
-     * It reuses folders that already exist (for example, images go into an existing `Pictures` folder).
-2. **Local LLM (optional)**. If [Ollama](https://ollama.com) is installed on the PC with a model in it (for example `ollama pull llama3.2:3b`), choose it in **Settings**.
-   * It talks only to `127.0.0.1` and refuses any other host. It also bypasses proxies, so nothing can leave the machine.
-   * The LLM can never upgrade a built-in "Review/Keep" verdict to "Delete".
+**One-time setup:**
+1. Install Ollama.
+2. Install a model:
+   ```
+   ollama pull qwen3.5
+   ```
+   Any vision model works. `qwen3.5` is picked automatically when it is installed.
+3. In the **File Organizer**, click **Detect / load on GPU**. The status line shows, for example, `qwen3.5:9b on GPU`.
+
+**How each item is judged:**
+* For every file, Space Finder gives the model:
+  * the picture itself (images)
+  * a grid of 6 frames from across the video (videos)
+  * the cover and sample pages (comics)
+  * the start of the text (documents)
+  * the file header (unknown files)
+  * the name, size, EXIF and duration
+* For every folder, it gives a listing plus sample pictures from inside.
+* The model answers with the main folder, sub-folder, series or show name, whether to tag it `18p`, a suggested name, the correct extension, and whether to leave it in place (code projects, installed programs).
+
+**Privacy and GPU:**
+* Space Finder only talks to Ollama on this PC (`127.0.0.1`) or a private home-network address. It refuses internet hosts and bypasses proxies.
+* If Ollama loads the model on the CPU instead of the GPU, Space Finder stops and tells you. Update the GPU driver, or pick a smaller model that fits in video memory.
+
+**Junk Finder review:** uses built-in safety rules. Optionally, the local model gives a second opinion (**Settings**). The model can never upgrade a "Review/Keep" verdict to "Delete".
 
 ## Deep AI sort (File Organizer)
-A small neural network ships inside the app (`spacefinder/models/nsfw_mobilenet.onnx`, MobileNetV2, MIT licence, about 92% accurate). It runs on the CPU with ONNX Runtime and needs no internet, GPU or API key. A few thousand files usually take a few minutes. It sorts every picture, video frame and comic page into *drawings*, *hentai*, *neutral*, *porn* or *sexy*. Filename intelligence then adds the details: TV episode and anime release patterns, movie year and quality tags, EXIF camera data, image size and shape, and black & white vs color pages.
-
 Anything flagged gets a **twin folder right next to the normal one**, marked with your tag (default `18p`). The tag is only a marker for finding and deleting those files later.
 
 | Item | Normal folder | Flagged twin |
@@ -49,17 +60,13 @@ Anything flagged gets a **twin folder right next to the normal one**, marked wit
 * **Removing them later:**
   * In the organizer preview, **Delete tagged items** deletes every flagged item at once (Recycle Bin or permanently).
   * In **Junk & Corrupt Finder**, tick **18p folders** to find every tagged folder in the folders you scan and delete them in one go.
-* **Unknown files:** files with no extension are identified from their contents (JPEG, MP4, PDF, ZIP, CBZ, text...) and get the right extension.
-* **Unknown folders:** each sub-folder is analysed as a whole and filed in the right place. Generic names get a suggested replacement:
-  * TV season → show name
-  * photo album → `Photos 2023-07-04 to 2023-07-09`
-  * wallpaper dump → `Wallpaper Pack (54)`
-  * manga chapter → `Comics & Manga/Manga`
-* **Left in place:** code projects and empty folders are not moved.
-* **Optional rename:** meaningless and messy names can be renamed: hash names (`a83f0c9e.jpg` → `Wallpaper 3840x2160.jpg`), `New folder (3)`, and scene-style movie names (`Movie.2019.1080p...` → `Movie (2019).mkv`).
+* **Unknown files:** files with no extension are identified by the AI from their contents and get the right extension.
+* **Unknown folders:** the AI looks at each sub-folder as a whole, files it in the right place and suggests a name (e.g. `New folder (3)` → the show name).
+* **Left in place:** code projects and installed programs are not moved.
+* **Optional rename:** the AI suggests descriptive names for meaningless or messy ones (`a83f0c9e.jpg` → `Sunset over lake.jpg`).
 * **Tag:** editable (`18p` by default).
-* **Sensitivity:** set it to Strict, Balanced or Relaxed. Videos need several flagged frames and comics several flagged pages, so a single odd frame doesn't trigger the tag.
-* **Accuracy:** no classifier is perfect. Check the preview: the *Why* column shows what the AI saw (for example `AI: hentai 92%`). Use **Change folder...** and **Rename...** to fix anything before clicking Organize.
+* **Sensitivity:** Strict, Balanced or Relaxed. This changes the instruction the AI gets.
+* **Accuracy:** no classifier is perfect. Check the preview: the *Why* column shows what the AI saw (for example `AI: anime girl in swimsuit on beach [Ecchi]`). Use **Change folder...** and **Rename...** to fix anything before clicking Organize.
 
 ## Safety
 * Your own files go to the **Recycle Bin** by default, so they can be restored. System junk (temp files and caches) is deleted permanently.
@@ -72,7 +79,7 @@ Anything flagged gets a **twin folder right next to the normal one**, marked wit
 ```
 python main.py
 ```
-**Option B (offline PC without Python):** on any PC with Python, run `build_exe.bat` once. Then copy `dist\SpaceFinder.exe` to the offline PC with a USB stick. It is a single file, needs no install, and asks for Administrator rights so it can clean the Windows locations.
+**Option B (no Python):** download `SpaceFinder.exe` from the Releases page, or on any PC with Python, run `build_exe.bat` once. Then copy `dist\SpaceFinder.exe` to the offline PC with a USB stick. It is a single file, needs no install, and asks for Administrator rights so it can clean the Windows locations.
 
 ## Tests
 ```

@@ -1,98 +1,16 @@
-"""Local vision AI: an ONNX image classifier that runs on the CPU, fully offline.
-
-Model: MobileNetV2 (GantMan/nsfw_model, MIT) with 5 classes:
-    drawings  - anime / cartoons / art (safe)
-    hentai    - explicit drawn content
-    neutral   - ordinary photos
-    porn      - explicit real content
-    sexy      - suggestive real content (gravure, lingerie, swimwear)
-Also includes helpers to look inside images, videos and comic archives.
+"""Readers that pull evidence out of files for the local AI to look at: image thumbnails,
+video frames, comic pages, text snippets and real file types. These only READ files - every
+sorting decision is made by the local AI model (see brain.py).
 """
 from __future__ import annotations
 
 import io
 import os
-import threading
 import zipfile
 from dataclasses import dataclass
-from pathlib import Path
 
-LABELS = ("drawings", "hentai", "neutral", "porn", "sexy")
-MODEL_PATH = Path(__file__).parent / "models" / "nsfw_mobilenet.onnx"
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".tif", ".tiff", ".jfif", ".avif",
              ".heic", ".heif"}
-
-
-class VisionUnavailable(Exception):
-    pass
-
-
-@dataclass
-class Probs:
-    drawings: float = 0.0
-    hentai: float = 0.0
-    neutral: float = 1.0
-    porn: float = 0.0
-    sexy: float = 0.0
-
-    @property
-    def explicit(self) -> float:
-        return self.hentai + self.porn
-
-    @property
-    def drawn(self) -> float:
-        return self.drawings + self.hentai
-
-    def top(self) -> str:
-        return max(LABELS, key=lambda k: getattr(self, k))
-
-    def short(self) -> str:
-        t = self.top()
-        return f"{t} {getattr(self, t) * 100:.0f}%"
-
-    @staticmethod
-    def mean(items: list["Probs"]) -> "Probs":
-        if not items:
-            return Probs()
-        n = len(items)
-        return Probs(*(sum(getattr(p, k) for p in items) / n for k in LABELS))
-
-
-class VisionModel:
-    _lock = threading.Lock()
-
-    def __init__(self, path: Path = MODEL_PATH):
-        try:
-            import numpy as np  # noqa: F401
-            import onnxruntime as ort
-            from PIL import Image  # noqa: F401
-        except ImportError as e:
-            raise VisionUnavailable(f"Local AI libraries missing ({e.name}). "
-                                    "Run: pip install onnxruntime pillow numpy") from e
-        if not path.exists():
-            raise VisionUnavailable(f"Model file not found: {path}")
-        opts = ort.SessionOptions()
-        opts.intra_op_num_threads = max(1, (os.cpu_count() or 2) // 2)
-        opts.log_severity_level = 3
-        self.session = ort.InferenceSession(str(path), sess_options=opts,
-                                            providers=["CPUExecutionProvider"])
-        self.input_name = self.session.get_inputs()[0].name
-
-    def classify(self, img) -> Probs:
-        """img: PIL.Image"""
-        import numpy as np
-        from PIL import Image
-        if img.mode not in ("RGB",):
-            if img.mode in ("RGBA", "LA", "P"):
-                img = img.convert("RGBA")
-                bg = Image.new("RGBA", img.size, (255, 255, 255, 255))
-                bg.alpha_composite(img)
-                img = bg
-            img = img.convert("RGB")
-        x = np.asarray(img.resize((224, 224), Image.BILINEAR), dtype=np.float32)[None] / 255.0
-        with self._lock:
-            out = self.session.run(None, {self.input_name: x})[0][0]
-        return Probs(*(float(v) for v in out))
 
 
 # ------------------------------------------------------------------------------------------
@@ -148,24 +66,6 @@ def gif_frames(path: str, count: int = 3) -> list:
             fr.thumbnail((448, 448))
             out.append(fr)
     return out
-
-
-def colorfulness(img) -> float:
-    """0 = black & white page (manga), ~1+ = full color."""
-    import numpy as np
-    a = np.asarray(img.convert("RGB").resize((128, 128)), dtype=np.float32)
-    r, g, b = a[..., 0], a[..., 1], a[..., 2]
-    rg, yb = r - g, 0.5 * (r + g) - b
-    return float((np.sqrt(rg.std() ** 2 + yb.std() ** 2) + 0.3 * np.sqrt(rg.mean() ** 2 + yb.mean() ** 2)) / 50.0)
-
-
-def flatness(img) -> float:
-    """Share of pixels in large flat-color regions - high for anime/cartoons, low for photos."""
-    import numpy as np
-    a = np.asarray(img.convert("RGB").resize((160, 160)), dtype=np.int16)
-    dx = np.abs(np.diff(a, axis=1)).sum(axis=2)
-    dy = np.abs(np.diff(a, axis=0)).sum(axis=2)
-    return float(((dx[:-1, :] < 6) & (dy[:, :-1] < 6)).mean())
 
 
 @dataclass
@@ -316,3 +216,67 @@ def sniff_extension(path: str) -> str | None:
             return ".xml"
         return ".txt"
     return None
+
+
+# ------------------------------------------------------------------------------------------
+# Packing evidence for the AI
+# ------------------------------------------------------------------------------------------
+
+def contact_sheet(images: list, cols: int = 3, cell: int = 320):
+    """Tile several frames/pages into one picture (one image = fewer tokens for the AI)."""
+    from PIL import Image
+    images = [i for i in images if i is not None]
+    if not images:
+        return None
+    if len(images) == 1:
+        im = images[0].copy()
+        im.thumbnail((cell * 2, cell * 2))
+        return im
+    cols = min(cols, len(images))
+    rows = (len(images) + cols - 1) // cols
+    sheet = Image.new("RGB", (cols * cell, rows * cell), (24, 24, 24))
+    for k, im in enumerate(images):
+        t = im.convert("RGB")
+        t.thumbnail((cell - 4, cell - 4))
+        x, y = (k % cols) * cell, (k // cols) * cell
+        sheet.paste(t, (x + (cell - t.width) // 2, y + (cell - t.height) // 2))
+    return sheet
+
+
+def jpeg_b64(img, max_side: int = 768, quality: int = 82) -> str:
+    import base64
+    im = img.convert("RGB")
+    im.thumbnail((max_side, max_side))
+    buf = io.BytesIO()
+    im.save(buf, "JPEG", quality=quality)
+    return base64.b64encode(buf.getvalue()).decode()
+
+
+TEXT_EXT = {".txt", ".md", ".csv", ".tsv", ".json", ".xml", ".html", ".htm", ".log", ".ini", ".cfg",
+            ".yaml", ".yml", ".srt", ".ass", ".nfo", ".py", ".js", ".bat", ".ps1", ".sql", ".rtf"}
+
+
+def text_snippet(path: str, limit: int = 1200) -> str:
+    """First characters of a text-like file, or of the text inside a .docx/.pptx."""
+    ext = os.path.splitext(path)[1].lower()
+    try:
+        if ext in (".docx", ".pptx", ".xlsx"):
+            import re
+            with zipfile.ZipFile(path) as z:
+                parts = [n for n in z.namelist() if n.startswith(("word/document", "ppt/slides/slide",
+                                                                  "xl/sharedStrings"))][:6]
+                xml = " ".join(z.read(n).decode("utf-8", "ignore") for n in parts)
+            return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", xml)).strip()[:limit]
+        if ext == ".pdf":
+            with open(path, "rb") as f:
+                raw = f.read(200_000).decode("latin-1", "ignore")
+            import re
+            title = re.search(r"/Title\s*\(([^)]{1,200})\)", raw)
+            return f"PDF title: {title.group(1)}" if title else ""
+        with open(path, "rb") as f:
+            head = f.read(limit * 2)
+        txt = head.decode("utf-8", "ignore")
+        printable = sum(c.isprintable() or c in "\r\n\t" for c in txt) / max(1, len(txt))
+        return txt[:limit] if printable > 0.9 else ""
+    except Exception:
+        return ""

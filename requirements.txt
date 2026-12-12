@@ -1,5 +1,4 @@
 # Local AI (offline) for the Deep AI organizer
-onnxruntime>=1.17
 opencv-python-headless>=4.8   # reads video frames (bundled FFmpeg, offline)
 pillow>=10
 numpy>=1.24

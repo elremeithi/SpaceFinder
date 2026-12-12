@@ -56,6 +56,19 @@ class JunkTests(unittest.TestCase):
         self.assertNotIn("real", res)
         self.assertFalse(any(k.startswith("node_modules") for k in res))
 
+    def test_tagged_folders(self):
+        os.makedirs(self.j("lib", "Videos", "Anime 18p", "x"))
+        w(self.j("lib", "Videos", "Anime 18p", "x", "a.mp4"), b"\x00\x00\x00\x18ftypmp42" + b"x" * 5000)
+        w(self.j("lib", "Videos", "Anime", "b.txt"), b"keep")
+        res = [f for f in junk.scan_junk([self.d], junk.JunkOptions(tagged="18p"))
+               if f.category == junk.CAT_TAGGED]
+        self.assertEqual([os.path.relpath(f.path, self.d) for f in res],
+                         [os.path.join("lib", "Videos", "Anime 18p")])
+        self.assertGreater(res[0].size, 5000)
+        self.assertFalse(any(f.category == junk.CAT_TAGGED for f in junk.scan_junk([self.d])))
+        ai.SmartEngine().review_junk(res)
+        self.assertEqual(res[0].ai_verdict, "delete")
+
     def test_smart_review(self):
         fs = junk.scan_junk([self.d])
         for f in fs:

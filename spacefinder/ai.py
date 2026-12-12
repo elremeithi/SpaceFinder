@@ -18,7 +18,7 @@ from collections import Counter, defaultdict
 from typing import Callable
 
 from .junk import (CAT_BROKEN_LINK, CAT_CORRUPT, CAT_EMPTY_FILE, CAT_EMPTY_FOLDER,
-                   CAT_INCOMPLETE, CAT_JUNK, CAT_LEFTOVER, CAT_ZEROFILLED)
+                   CAT_INCOMPLETE, CAT_JUNK, CAT_LEFTOVER, CAT_TAGGED, CAT_ZEROFILLED)
 from .organizer import OTHER
 
 
@@ -74,6 +74,8 @@ class SmartEngine:
         age_days = (now - f.mtime) / 86400 if f.mtime else 999
         important = words & IMPORTANT_WORDS
 
+        if f.category == CAT_TAGGED:
+            return "delete", "You tagged this folder for removal"
         if f.category == CAT_JUNK:
             return "delete", "Regenerated automatically by the OS - always safe"
         if f.category == CAT_EMPTY_FOLDER:

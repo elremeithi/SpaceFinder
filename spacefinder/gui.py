@@ -66,8 +66,9 @@ DEFAULT_SETTINGS = {
     "org_folders": True,           # organizer: also sort & name sub-folders
     "org_fix_ext": True,
     "org_rename": False,
-    "adult_tag": "18+",
-    "adult_root": False,
+    "adult_tag": "18p",
+    "adult_place": "sub",
+    "tag_names": False,            # also add the tag to the end of each tagged file / folder name          # sub: Anime + Anime 18p | top: Videos + Videos 18p | root: one 18p folder
     "sensitivity": "Balanced",
 }
 
@@ -78,6 +79,13 @@ def load_settings() -> dict:
         s.update(json.loads(SETTINGS_FILE.read_text(encoding="utf-8")))
     except (OSError, ValueError):
         pass
+    if "adult_place" not in s or s.pop("adult_root", None) is not None:   # settings from older versions
+        if s.get("adult_root"):
+            s["adult_place"] = "root"
+        if s.get("adult_tag") == "18+":
+            s["adult_tag"] = "18p"
+    s.pop("adult_root", None)
+    s.setdefault("adult_place", "sub")
     return s
 
 
@@ -434,6 +442,12 @@ class JunkTab(ttk.Frame):
             v = tk.BooleanVar(value=True)
             self.vars[key] = v
             ttk.Checkbutton(opts, text=label, variable=v).pack(side="left", padx=(0, 10))
+        self.tagged = tk.BooleanVar(value=False)
+        self.tagged_cb = ttk.Checkbutton(opts, variable=self.tagged,
+                                         text=f"{app.settings['adult_tag']} folders (tagged by the organizer)")
+        self.tagged_cb.pack(side="left", padx=(0, 10))
+        self.bind("<Visibility>", lambda _e: self.tagged_cb.config(
+            text=f"{self.app.settings['adult_tag']} folders (tagged by the organizer)"))
 
         tb = toolbar(self)
         ttk.Button(tb, text="\U0001F50D Scan", style="Accent.TButton", command=self.scan).pack(side="left")
@@ -465,7 +479,8 @@ class JunkTab(ttk.Frame):
             return
         s = self.app.settings
         o = junk.JunkOptions(**{k: v.get() for k, v in self.vars.items()},
-                             deep_zip_check=s["deep_zip"], include_hidden=s["include_hidden"])
+                             deep_zip_check=s["deep_zip"], include_hidden=s["include_hidden"],
+                             tagged=s["adult_tag"] if self.tagged.get() else "")
         w = self.app.worker
 
         def job():
@@ -566,16 +581,27 @@ class OrganizerTab(ttk.Frame):
         e = ttk.Entry(r3, textvariable=self.tag, width=6)
         e.pack(side="left", padx=(4, 12))
         e.bind("<FocusOut>", lambda _e: self.save_opts())
-        self.adult_root = tk.BooleanVar(value=s["adult_root"])
-        ttk.Checkbutton(r3, text="Keep all tagged items under one top folder", variable=self.adult_root,
-                        command=self.save_opts).pack(side="left", padx=(0, 14))
+        self.tag.trace_add("write", lambda *_: self.tag_names_cb.config(
+            text=f"Add tag to file names (clip.mp4 \u2192 clip {self.tag.get().strip() or '18p'}.mp4)")
+            if hasattr(self, "tag_names_cb") else None)
+        ttk.Label(r3, text="Put tagged folders:").pack(side="left")
+        rev = {v: k for k, v in sorter.PLACEMENTS.items()}
+        self.place = tk.StringVar(value=rev.get(s["adult_place"], next(iter(sorter.PLACEMENTS))))
+        pc = ttk.Combobox(r3, textvariable=self.place, values=list(sorter.PLACEMENTS), state="readonly", width=40)
+        pc.pack(side="left", padx=(4, 14))
+        pc.bind("<<ComboboxSelected>>", lambda _e: self.save_opts())
+        self.tag_names = tk.BooleanVar(value=s["tag_names"])
+        self.tag_names_cb = ttk.Checkbutton(
+            r3, text=f"Add tag to file names (clip.mp4 \u2192 clip {s['adult_tag']}.mp4)",
+            variable=self.tag_names, command=self.save_opts)
+        self.tag_names_cb.pack(side="left", padx=(0, 14))
         ttk.Label(r3, text="Sensitivity:").pack(side="left")
         self.sens = tk.StringVar(value=s["sensitivity"])
         cb = ttk.Combobox(r3, textvariable=self.sens, values=list(sorter.SENSITIVITY), state="readonly", width=20)
         cb.pack(side="left", padx=4)
         cb.bind("<<ComboboxSelected>>", lambda _e: self.save_opts())
-        self.model_lbl = ttk.Label(r3, text="", foreground=MUTED)
-        self.model_lbl.pack(side="left", padx=12)
+        self.model_lbl = ttk.Label(r1, text="", foreground=MUTED)
+        self.model_lbl.pack(side="right", padx=4)
 
         tb = toolbar(self)
         ttk.Button(tb, text="\U0001F50D Preview plan", style="Accent.TButton", command=self.preview).pack(side="left")
@@ -586,8 +612,10 @@ class OrganizerTab(ttk.Frame):
         ttk.Button(tb, text="None", command=lambda: self.tree.check_all(False)).pack(side="left", padx=2)
         ttk.Button(tb, text="↩ Undo last organize", command=self.undo).pack(side="left", padx=8)
         ttk.Button(tb, text="\U0001F4C1 Organize now", style="Accent.TButton", command=self.apply).pack(side="right")
-        self.summary = ttk.Label(tb, text="", foreground=MUTED)
-        self.summary.pack(side="right", padx=10)
+        ttk.Button(tb, text="\U0001F5D1 Delete tagged items", style="Danger.TButton",
+                   command=self.delete_tagged).pack(side="right", padx=(0, 6))
+        self.summary = ttk.Label(self, text="", foreground=MUTED)
+        self.summary.pack(anchor="w", pady=(0, 4))
 
         self.tree = CheckTree(self, [("chk", "", 34), ("newname", "New name", 220), ("size", "Size", 80),
                                      ("why", "Why", 380), ("from", "Current name", 260)], tree_mode=True)
@@ -602,8 +630,9 @@ class OrganizerTab(ttk.Frame):
     def save_opts(self):
         s = self.app.settings
         s.update(org_deep=self.deep.get(), org_folders=self.folders_v.get(), org_fix_ext=self.fix_ext.get(),
-                 org_rename=self.rename.get(), adult_tag=self.tag.get().strip() or "18+",
-                 adult_root=self.adult_root.get(), sensitivity=self.sens.get())
+                 org_rename=self.rename.get(), adult_tag=self.tag.get().strip() or "18p",
+                 adult_place=sorter.PLACEMENTS.get(self.place.get(), "sub"), sensitivity=self.sens.get(),
+                 tag_names=self.tag_names.get())
         save_settings(s)
 
     def browse(self):
@@ -629,7 +658,7 @@ class OrganizerTab(ttk.Frame):
             status = ""
             if plan and s["org_deep"]:
                 w.progress("Loading local AI model...")
-                ds = sorter.DeepSorter(use_vision=True, tag=s["adult_tag"], adult_root=s["adult_root"],
+                ds = sorter.DeepSorter(use_vision=True, tag=s["adult_tag"], place=s["adult_place"], tag_names=s["tag_names"],
                                        sensitivity=s["sensitivity"], fix_extensions=s["org_fix_ext"],
                                        rename_meaningless=s["org_rename"])
                 status = ds.model_status
@@ -658,8 +687,14 @@ class OrganizerTab(ttk.Frame):
         for p in plan:
             by_cat.setdefault("/".join(organizer.category_parts(p.category)), []).append(p)
         tag = self.app.settings["adult_tag"]
-        for cat in sorted(by_cat, key=lambda c: (not any(i.include for i in by_cat[c]), c.startswith("Other"),
-                                                 tag in c, c.lower())):
+        def twin_key(c: str):
+            # "Videos/Anime" sorts directly before "Videos/Anime 18p" (and "Videos" before "Videos 18p")
+            parts = []
+            for part in c.split("/"):
+                tagged = part == tag or part.endswith(" " + tag)
+                parts.append((part[: -len(tag)].strip().lower() if tagged else part.lower(), tagged))
+            return (not any(i.include for i in by_cat[c]), c.startswith("Other"), parts)
+        for cat in sorted(by_cat, key=twin_key):
             items = by_cat[cat]
             exists = os.path.isdir(os.path.join(self.folder.get(), *cat.split("/")))
             g = self.tree.add({"size": human_size(sum(i.size for i in items)),
@@ -685,6 +720,27 @@ class OrganizerTab(ttk.Frame):
         adult = sum(1 for p in sel if p.adult)
         self.summary.config(text=f"{len(sel):,} items → {len(cats)} folders" +
                             (f" • {adult} tagged {self.app.settings['adult_tag']}" if adult else ""))
+
+    def delete_tagged(self):
+        tag = self.app.settings["adult_tag"]
+        items = [p for p in self.plan if p.adult and p.include]
+        if not items:
+            messagebox.showinfo(APP_NAME, f"No {tag} items in this plan. Run Preview plan first.")
+            return
+        size = sum(p.size for p in items)
+        ans = messagebox.askyesnocancel(
+            APP_NAME, f"Delete {len(items):,} items tagged {tag} ({human_size(size)})?\n\n"
+                      "Yes = move to the Recycle Bin (you can still restore them)\n"
+                      "No = delete permanently (cannot be undone)\nCancel = keep them", icon="warning")
+        if ans is None:
+            return
+        if ans is False and not messagebox.askyesno(APP_NAME, f"Permanently delete {len(items):,} items? "
+                                                              "This cannot be undone.", icon="warning"):
+            return
+
+        def after(done: set[str]):
+            self.show([p for p in self.plan if p.src not in done])
+        self.app.run_delete([p.src for p in items], after, permanent=not ans)
 
     def recategorize(self):
         items = self.tree.selected_objs()
@@ -1227,8 +1283,9 @@ class App(tk.Tk):
             self.pbar.stop()
             self.config(cursor="")
 
-    def run_delete(self, paths: list[str], on_done):
-        permanent = not self.settings["recycle"]
+    def run_delete(self, paths: list[str], on_done, permanent: bool | None = None):
+        if permanent is None:
+            permanent = not self.settings["recycle"]
         w = self.worker
 
         def job():

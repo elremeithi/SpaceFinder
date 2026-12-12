@@ -20,6 +20,7 @@ CAT_ZEROFILLED = "Zero-filled (broken copy)"
 CAT_LEFTOVER = "Leftover / lock / temp file"
 CAT_BROKEN_LINK = "Broken shortcut"
 CAT_JUNK = "System junk (Thumbs.db, .DS_Store...)"
+CAT_TAGGED = "Tagged for removal"
 
 
 @dataclass
@@ -188,6 +189,7 @@ class JunkOptions:
     deep_zip_check: bool = False
     include_hidden: bool = False
     min_incomplete_age_hours: float = 24.0   # ignore downloads that may still be in progress
+    tagged: str = ""                          # e.g. "18p": find folders the organizer tagged
 
 
 def scan_junk(roots: Iterable[str], opts: JunkOptions | None = None,
@@ -220,6 +222,18 @@ def scan_junk(roots: Iterable[str], opts: JunkOptions | None = None,
                 has_content = True
                 continue
             if is_dir:
+                tag = opts.tagged.strip().lower()
+                if tag and (name_l == tag or name_l.endswith(" " + tag)) and not is_protected(e.path):
+                    from .utils import folder_size
+                    try:
+                        mt = e.stat(follow_symlinks=False).st_mtime
+                    except OSError:
+                        mt = 0
+                    findings.append(Finding(e.path, folder_size(e.path), CAT_TAGGED,
+                                            f"Folder tagged '{opts.tagged.strip()}' by the organizer",
+                                            is_dir=True, mtime=mt))
+                    has_content = True
+                    continue
                 if name_l in SKIP_DIR_NAMES or is_protected(e.path) or \
                         (not opts.include_hidden and is_hidden_or_system(e)):
                     has_content = True

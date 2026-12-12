@@ -29,22 +29,26 @@ There are two engines, and both run on the PC itself:
 ## Deep AI sort (File Organizer)
 A small neural network ships inside the app (`spacefinder/models/nsfw_mobilenet.onnx`, MobileNetV2, MIT licence, about 92% accurate). It runs on the CPU with ONNX Runtime and needs no internet, GPU or API key. A few thousand files usually take a few minutes. It sorts every picture, video frame and comic page into *drawings*, *hentai*, *neutral*, *porn* or *sexy*. Filename intelligence then adds the details: TV episode and anime release patterns, movie year and quality tags, EXIF camera data, image size and shape, and black & white vs color pages.
 
-| Item | Goes to |
-|---|---|
-| 4K landscape photo | `Pictures/Wallpapers` |
-| Anime wallpaper (safe / explicit) | `Pictures/Anime Wallpapers` / `Pictures/Wallpapers - Hentai 18+` |
-| Swimsuit / lingerie photo set | `Pictures/Photos - Gravure 18+` |
-| Explicit photo | `Pictures/Photos - Adult 18+` |
-| Screenshot, camera photo (EXIF), GIF, art | `Pictures/Screenshots`, `Pictures/Camera Photos`, `Pictures/GIFs`, `Pictures/Anime & Art` |
-| `Show.Name.S01E02.mkv` | `Videos/TV Shows/Show Name` |
-| `[Group] Title - 05 [1080p].mkv` | `Videos/Anime/Title` (explicit: `Videos/Anime - Hentai 18+`) |
-| `Movie.2019.1080p.BluRay.mkv` / long video | `Videos/Movies` (explicit: `Videos/Movies - Adult 18+`) |
-| Short explicit / suggestive clip | `Videos/Clips - Adult 18+` / `Videos/Clips - Gravure 18+` |
-| Color comic `.cbz` | `Comics & Manga/Comics` (explicit: `Comics - Adult 18+`) |
-| Black & white `.cbz` or chapter folder | `Comics & Manga/Manga` (explicit: `Manga - Hentai 18+`) |
-| Tall-strip pages | `Comics & Manga/Webtoons` |
-| Invoices, school, career, finance, project files | `Documents/<topic>` |
+Anything flagged gets a **twin folder right next to the normal one**, marked with your tag (default `18p`). The tag is only a marker for finding and deleting those files later.
 
+| Item | Normal folder | Flagged twin |
+|---|---|---|
+| Wallpapers | `Pictures/Wallpapers`, `Pictures/Anime Wallpapers` | `Pictures/Wallpapers 18p`, `Pictures/Anime Wallpapers 18p` |
+| Photos, gravure / swimsuit sets | `Pictures/Photos` | `Pictures/Photos 18p` |
+| Anime episodes | `Videos/Anime/<Series>` | `Videos/Anime 18p/<Series>` |
+| TV episodes | `Videos/TV Shows/<Show>` | `Videos/TV Shows 18p/<Show>` |
+| Movies / clips / music videos | `Videos/Movies`, `Videos/Clips`, `Videos/Music Videos` | `Videos/Movies 18p`, `Videos/Clips 18p`, `Videos/Music Videos 18p` |
+| Comics (color) / manga (B&W) / webtoons | `Comics & Manga/Comics`, `.../Manga`, `.../Webtoons` | `Comics & Manga/Comics 18p`, `.../Manga 18p`, `.../Webtoons 18p` |
+| Screenshots, camera photos, GIFs, art, documents by topic | `Pictures/Screenshots`, `Pictures/Camera Photos`, `Documents/Invoices & Receipts`... | |
+
+* **Put tagged folders:**
+  * next to each folder (`Anime` + `Anime 18p`, the default)
+  * next to each main folder (`Videos` + `Videos 18p/Anime`)
+  * all in one `18p` folder
+* **Add tag to file names:** `clip.mp4` → `clip 18p.mp4`, so Windows search finds them too.
+* **Removing them later:**
+  * In the organizer preview, **Delete tagged items** deletes every flagged item at once (Recycle Bin or permanently).
+  * In **Junk & Corrupt Finder**, tick **18p folders** to find every tagged folder in the folders you scan and delete them in one go.
 * **Unknown files:** files with no extension are identified from their contents (JPEG, MP4, PDF, ZIP, CBZ, text...) and get the right extension.
 * **Unknown folders:** each sub-folder is analysed as a whole and filed in the right place. Generic names get a suggested replacement:
   * TV season → show name
@@ -53,7 +57,7 @@ A small neural network ships inside the app (`spacefinder/models/nsfw_mobilenet.
   * manga chapter → `Comics & Manga/Manga`
 * **Left in place:** code projects and empty folders are not moved.
 * **Optional rename:** meaningless and messy names can be renamed: hash names (`a83f0c9e.jpg` → `Wallpaper 3840x2160.jpg`), `New folder (3)`, and scene-style movie names (`Movie.2019.1080p...` → `Movie (2019).mkv`).
-* **Tag options:** the tag is editable (`18+`, `18p`, `NSFW`...). You can also keep all tagged items under one top folder (`18+/Pictures/Wallpapers - Hentai`).
+* **Tag:** editable (`18p` by default).
 * **Sensitivity:** set it to Strict, Balanced or Relaxed. Videos need several flagged frames and comics several flagged pages, so a single odd frame doesn't trigger the tag.
 * **Accuracy:** no classifier is perfect. Check the preview: the *Why* column shows what the AI saw (for example `AI: hentai 92%`). Use **Change folder...** and **Rename...** to fix anything before clicking Organize.
 

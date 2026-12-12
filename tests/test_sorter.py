@@ -93,6 +93,8 @@ class SorterTests(unittest.TestCase):
         make_video(j("Some.Movie.2019.1080p.BluRay.x264.avi"))
         make_video(j("ABCD-123.avi"))                                               # adult product code
         make_video(j("VID_20230101_101010.avi"))
+        make_video(j("Artist - Song (Official Music Video).avi"), frames=12)
+        make_video(j("[Studio] hentai OVA - 02 [720p].avi"), frames=12)
         make_cbz(j("Batman 001.cbz"), [page(gray=False, seed=i) for i in range(10)])
         make_cbz(j("Some Story vol 3.cbz"), [page(gray=True, seed=i) for i in range(10)])
         make_cbz(j("[Artist] hentai doujin.cbz"), [page(gray=True, seed=i) for i in range(10)])
@@ -132,7 +134,7 @@ class SorterTests(unittest.TestCase):
         self.assertEqual(self.cat("anime_girl_wallpaper.png"), "Pictures/Anime Wallpapers")
         self.assertEqual(self.cat("Screenshot 2024-05-01.png"), "Pictures/Screenshots")
         self.assertEqual(self.cat("IMG_4411.JPG"), "Pictures/Camera Photos")
-        self.assertEqual(self.cat("bikini_set_01.jpg"), "Pictures/Photos - Gravure 18+")
+        self.assertEqual(self.cat("bikini_set_01.jpg"), "Pictures/Photos 18p")
 
     def test_unknown_file_gets_extension(self):
         self.assertEqual(self.by["mystery"].new_name, "mystery.jpg")
@@ -143,13 +145,15 @@ class SorterTests(unittest.TestCase):
         self.assertEqual(self.cat("[SubsPlease] Frieren - 05 (1080p) [ABCD1234].avi"), "Videos/Anime/Frieren")
         self.assertEqual(self.cat("Some.Movie.2019.1080p.BluRay.x264.avi"), "Videos/Movies")
         self.assertEqual(self.by["Some.Movie.2019.1080p.BluRay.x264.avi"].new_name, "Some Movie (2019).avi")
-        self.assertEqual(self.cat("ABCD-123.avi"), "Videos/Clips - Adult 18+")
+        self.assertEqual(self.cat("ABCD-123.avi"), "Videos/Clips 18p")
         self.assertEqual(self.cat("VID_20230101_101010.avi"), "Videos/Camera Videos")
+        self.assertEqual(self.cat("Artist - Song (Official Music Video).avi"), "Videos/Music Videos")
+        self.assertEqual(self.cat("[Studio] hentai OVA - 02 [720p].avi"), "Videos/Anime 18p/hentai OVA")
 
     def test_comics(self):
         self.assertEqual(self.cat("Batman 001.cbz"), "Comics & Manga/Comics")
         self.assertEqual(self.cat("Some Story vol 3.cbz"), "Comics & Manga/Manga")
-        self.assertEqual(self.cat("[Artist] hentai doujin.cbz"), "Comics & Manga/Manga - Hentai 18+")
+        self.assertEqual(self.cat("[Artist] hentai doujin.cbz"), "Comics & Manga/Manga 18p")
         self.assertEqual(self.cat("Tower Webtoon ch 12.cbz"), "Comics & Manga/Webtoons")
 
     def test_documents(self):
@@ -204,9 +208,28 @@ class AdultLogicTests(unittest.TestCase):
         self.assertEqual(self.s.aggregate(many_bad)[0], "Adult")
 
     def test_tag_and_root(self):
-        self.assertEqual(self.s.path("Pictures", "Wallpapers", "Hentai"), "Pictures/Wallpapers - Hentai 18+")
-        s2 = sorter.DeepSorter(use_vision=False, tag="18p", adult_root=True)
-        self.assertEqual(s2.path("Videos", "Movies", "Adult"), "18p/Videos/Movies - Adult")
+        self.assertEqual(self.s.path("Pictures", "Wallpapers", "Hentai"), "Pictures/Wallpapers 18p")
+        self.assertEqual(self.s.path("Videos", "Anime", "Hentai", "Show"), "Videos/Anime 18p/Show")
+        self.assertEqual(self.s.path("Videos", "Anime"), "Videos/Anime")
+        top = sorter.DeepSorter(use_vision=False, place="top")
+        self.assertEqual(top.path("Videos", "Music Videos", "Adult"), "Videos 18p/Music Videos")
+        root = sorter.DeepSorter(use_vision=False, tag="18+", place="root")
+        self.assertEqual(root.path("Videos", "Movies", "Adult"), "18+/Videos/Movies")
+
+    def test_tag_names(self):
+        s = sorter.DeepSorter(use_vision=False, tag_names=True)
+        mk = lambda n, d=False, new="": organizer.PlanItem("x/" + n, n, 1, "Other", is_dir=d, new_name=new)
+        self.assertEqual(s.tagged_name(mk("clip.mp4")), "clip 18p.mp4")
+        self.assertEqual(s.tagged_name(mk("a83f.jpg", new="Wallpaper 3840x2160.jpg")), "Wallpaper 3840x2160 18p.jpg")
+        self.assertEqual(s.tagged_name(mk("My Set", d=True)), "My Set 18p")
+        self.assertEqual(s.tagged_name(mk("clip 18p.mp4")), "")          # already tagged: keep name
+        d = tempfile.mkdtemp()
+        open(os.path.join(d, "ABCD-123.mp4"), "wb").close()
+        open(os.path.join(d, "holiday.mp4"), "wb").close()
+        plan = organizer.build_plan(d)
+        s.run(plan)
+        names = {p.name: p.new_name for p in plan}
+        self.assertEqual(names, {"ABCD-123.mp4": "ABCD-123 18p.mp4", "holiday.mp4": ""})
 
     def test_names(self):
         self.assertEqual(self.s.adult_from_name("SSIS-123", video=True), "Adult")

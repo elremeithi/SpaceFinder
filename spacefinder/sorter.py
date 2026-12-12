@@ -1,18 +1,24 @@
 """Deep file sorter - decides a two-level destination (Category / Sub-category) for every
 file and folder, using the local vision AI plus filename intelligence. 100% offline.
 
-Examples
+Adult content goes into a twin folder right next to the normal one, e.g.
+    Videos/Anime        +  Videos/Anime 18p
+    Comics & Manga/Manga  +  Comics & Manga/Manga 18p
+    Videos/Music Videos +  Videos/Music Videos 18p
+(or, by setting, "Videos" + "Videos 18p" at the top level, or everything under one "18p" folder).
+
+Examples (default placement)
     wallpaper.jpg (3840x2160, photo)        -> Pictures / Wallpapers
     anime wallpaper (drawn, safe)           -> Pictures / Anime Wallpapers
-    anime wallpaper (drawn, explicit)       -> Pictures / Wallpapers - Hentai 18+
+    anime wallpaper (drawn, explicit)       -> Pictures / Anime Wallpapers 18p
     Show.Name.S01E02.1080p.mkv              -> Videos / TV Shows / Show Name
     [Group] Frieren - 05 [1080p].mkv        -> Videos / Anime / Frieren
     Movie.Title.2019.1080p.BluRay.mkv       -> Videos / Movies
-    explicit clip                           -> Videos / Clips - Adult 18+
-    swimsuit photo-set                      -> Pictures / Photos - Gravure 18+
+    explicit clip                           -> Videos / Clips 18p
+    swimsuit photo-set                      -> Pictures / Photos 18p
     Batman 001.cbz (color)                  -> Comics & Manga / Comics
     manga vol 3.cbz (black & white)         -> Comics & Manga / Manga
-    explicit doujin.cbz                     -> Comics & Manga / Manga - Hentai 18+
+    explicit doujin.cbz                     -> Comics & Manga / Manga 18p
 """
 from __future__ import annotations
 
@@ -63,6 +69,12 @@ YEAR_RE = re.compile(r"(?:^|[\s.(\[_-])((?:19[3-9]|20[0-4])\d)(?:[\s.)\]_-]|$)")
 QUALITY_RE = re.compile(r"\b(2160p|1080p|720p|480p|4k|uhd|bluray|blu-ray|brrip|bdrip|web-?dl|webrip|"
                         r"hdrip|dvdrip|hdtv|x264|x265|h\.?264|h\.?265|hevc|remux|10bit|aac|dts)\b", re.I)
 CAMERA_VID = re.compile(r"^(VID|MOV|MVI|PXL|GOPR|GH0\d|GX0\d|DJI)[_-]?\d", re.I)
+MUSIC_VIDEO = re.compile(r"(official (?:music )?video|music video|\bm/?v\b|\bpv\b|lyrics? video|\blyrics\b|"
+                         r"\(official\)|\bvevo\b|live (?:at|in|performance)|\bconcert\b|dance practice|"
+                         r"\bfancam\b|choreography)", re.I)
+PLACEMENTS = {"Next to each folder (Anime + Anime 18p)": "sub",
+              "Next to each main folder (Videos + Videos 18p)": "top",
+              "All in one 18p folder": "root"}
 SCREENREC = re.compile(r"(screen ?record|screencast|obs|replay|highlight|clip_|nvidia|shadowplay|"
                        r"bandicam|recording)", re.I)
 MANGA_WORDS = re.compile(r"(manga|manhwa|manhua|raw|scan(?:lation)?|ch(?:apter)?[ ._]?\d|vol(?:ume)?[ ._]?\d|"
@@ -106,17 +118,19 @@ class Verdict:
     new_name: str = ""
     adult: str = ""        # "", "Hentai", "Adult", "Gravure", "Ecchi"
     tidy: bool = False     # new_name is a cleaned-up version of a messy (scene-style) name
+    extra: str = ""        # series sub-folder appended to the category (e.g. the show name)
 
 
 class DeepSorter:
-    def __init__(self, use_vision: bool = True, tag: str = "18+", adult_root: bool = False,
+    def __init__(self, use_vision: bool = True, tag: str = "18p", place: str = "sub",
                  sensitivity: str = "Balanced", fix_extensions: bool = True,
-                 rename_meaningless: bool = False):
-        self.tag = tag.strip() or "18+"
-        self.adult_root = adult_root
+                 rename_meaningless: bool = False, adult_root: bool = False, tag_names: bool = False):
+        self.tag = tag.strip() or "18p"
+        self.place = "root" if adult_root else (place if place in ("sub", "top", "root") else "sub")
         self.T = SENSITIVITY.get(sensitivity, 0.6)
         self.fix_ext = fix_extensions
         self.rename = rename_meaningless
+        self.tag_names = tag_names
         self.model = None
         self.model_error = ""
         if use_vision:
@@ -134,14 +148,20 @@ class DeepSorter:
 
     # ------------------------------------------------------------- category helpers
     def path(self, top: str, sub: str, adult: str = "", extra: str = "") -> str:
-        """Builds 'Top/Sub[ - Kind 18+][/extra]' (or '18+/Top/Sub - Kind' with adult_root)."""
-        if adult:
-            if self.adult_root:
-                p = f"{self.tag}/{top}/{sub} - {adult}"
-            else:
-                p = f"{top}/{sub} - {adult} {self.tag}"
-            return p
-        return f"{top}/{sub}" + (f"/{extra}" if extra else "")
+        """Safe items:  Top/Sub[/extra].  Adult items get the twin folder (tag = e.g. "18p"):
+            sub  -> Top/Sub 18p[/extra]     Videos/Anime  +  Videos/Anime 18p
+            top  -> Top 18p/Sub[/extra]     Videos/Anime  +  Videos 18p/Anime
+            root -> 18p/Top/Sub[/extra]     everything adult under one folder"""
+        t = self.tag
+        if not adult:
+            p = f"{top}/{sub}"
+        elif self.place == "top":
+            p = f"{top} {t}/{sub}"
+        elif self.place == "root":
+            p = f"{t}/{top}/{sub}"
+        else:
+            p = f"{top}/{sub} {t}"
+        return p + (f"/{extra}" if extra else "")
 
     def adult_from_probs(self, p: vision.Probs, drawn_hint: bool = False) -> str:
         T = self.T
@@ -268,15 +288,13 @@ class DeepSorter:
         else:
             base = "Other Images"
 
-        if kind:
-            adult_base = {"Anime & Art": "Images", "Camera Photos": "Photos", "WhatsApp Media": "Photos",
-                          "Other Images": "Images", "Icons": "Images"}.get(base, base)
-            if kind == "Gravure" and drawn:
-                kind = "Ecchi"
-            return Verdict(self.path("Pictures", adult_base, kind),
-                           f"{kind} content ({ai_txt}) - {size_txt}", adult=kind)
         if base == "Wallpapers" and drawn:
             base = "Anime Wallpapers"
+        if kind:
+            if kind == "Gravure" and drawn:
+                kind = "Ecchi"
+            return Verdict(self.path("Pictures", base, kind),
+                           f"{kind} content ({ai_txt}) - {size_txt}", adult=kind)
         prefix = {"Wallpapers": "Wallpaper", "Anime Wallpapers": "Anime Wallpaper", "Camera Photos": "Photo",
                   "Photos": "Photo", "Anime & Art": "Art", "GIFs": "GIF"}.get(base, "Image")
         new = self.name_for(prefix, info)
@@ -310,36 +328,36 @@ class DeepSorter:
         ai_txt = f"AI: {m.short()} over {len(info.frames)} frames" if m else "by name"
         dur_txt = f"{dur / 60:.0f} min" if dur else ""
 
+        is_movie = bool((year and quality) or (dur >= 60 * 60) or (not dur and size > 1.2e9))
+        nn, tidy, extra = "", False, ""
         if anime or (drawn and (tv or (dur and dur < 40 * 60))):
-            show = clean_title(anime.group(1)) if anime else clean_title(stem[:tv.start()] if tv else "")
-            if kind:
-                return Verdict(self.path("Videos", "Anime", "Hentai" if kind != "Gravure" else "Ecchi"),
-                               f"Adult anime ({ai_txt})", adult=kind)
-            return Verdict(self.path("Videos", "Anime", extra=show if show else ""),
-                           f"Anime episode{(' of ' + show) if show else ''} ({ai_txt})")
-        if tv and not kind:
-            show = clean_title(stem[:tv.start()])
-            return Verdict(self.path("Videos", "TV Shows", extra=show if show else ""),
-                           f"TV episode{(' of ' + show) if show else ''}")
-        is_movie = (year and quality) or (dur >= 60 * 60) or (not dur and size > 1.2e9)
-        if kind:
-            base = "Movies" if is_movie else "Clips"
-            if drawn:
-                kind = "Hentai"
-            return Verdict(self.path("Videos", base, kind), f"{kind} content ({ai_txt}) {dur_txt}".strip(),
-                           adult=kind)
-        if is_movie:
+            extra = clean_title(anime.group(1)) if anime else clean_title(stem[:tv.start()] if tv else "")
+            base, why = "Anime", f"Anime episode{(' of ' + extra) if extra else ''}"
+        elif tv:
+            extra = clean_title(stem[:tv.start()])
+            base, why = "TV Shows", f"TV episode{(' of ' + extra) if extra else ''}"
+        elif is_movie:
             title = clean_title(stem[:year.start()]) if year else ""
             nn = f"{title} ({year.group(1)})" if title and year else ""
-            return Verdict("Videos/Movies", f"Movie {dur_txt} ({ai_txt})".replace("  ", " "), nn,
-                           tidy=bool(nn and quality))
-        if CAMERA_VID.match(stem):
-            return Verdict("Videos/Camera Videos", "Phone/camera recording")
-        if SCREENREC.search(stem):
-            return Verdict("Videos/Screen Recordings", "Screen/game recording")
-        if drawn:
-            return Verdict("Videos/Animation", f"Animated video ({ai_txt})")
-        return Verdict("Videos/Clips", f"Video clip {dur_txt} ({ai_txt})".replace("  ", " "))
+            tidy = bool(nn and quality)
+            base, why = "Movies", f"Movie {dur_txt}"
+        elif MUSIC_VIDEO.search(stem):
+            base, why = "Music Videos", "Music video"
+        elif CAMERA_VID.match(stem):
+            base, why = "Camera Videos", "Phone/camera recording"
+        elif SCREENREC.search(stem):
+            base, why = "Screen Recordings", "Screen/game recording"
+        elif drawn:
+            base, why = "Animation", "Animated video"
+        else:
+            base, why = "Clips", f"Video clip {dur_txt}"
+        why = f"{why.strip()} ({ai_txt})"
+        if kind:
+            if drawn:
+                kind = "Ecchi" if kind in ("Gravure", "Ecchi") else "Hentai"
+            return Verdict(self.path("Videos", base, kind, extra), f"{kind} - {why}", nn, adult=kind,
+                           tidy=tidy, extra=extra)
+        return Verdict(self.path("Videos", base, extra=extra), why, nn, tidy=tidy, extra=extra)
 
     def comic(self, path: str, stem: str, ext: str) -> Verdict:
         name_adult = self.adult_from_name(stem)
@@ -367,8 +385,6 @@ class DeepSorter:
         style = "black & white" if pages and color < 0.25 else ("color" if pages else "")
         if kind:
             kind = {"Gravure": "Ecchi"}.get(kind, kind)
-            if sub == "Comics" and kind == "Hentai":
-                kind = "Adult"
             return Verdict(self.path(COMICS_TOP, sub, kind), f"{kind} {sub.lower()} ({ai_txt})", adult=kind)
         return Verdict(f"{COMICS_TOP}/{sub}", f"{style} {sub.lower()} ({ai_txt})".strip())
 
@@ -450,7 +466,8 @@ class DeepSorter:
                     v = v2
             parts = v.category.split("/")
             if v.adult:
-                done(v.category, f"Folder of {n_vid} videos - {v.reason}")
+                cat = v.category[: -len(v.extra) - 1] if v.extra else v.category
+                done(cat, f"Folder of {n_vid} videos - {v.reason}", v.extra)
             elif len(eps) >= 2 or (len(parts) > 2 and parts[1] in ("TV Shows", "Anime")):
                 base = "Anime" if "Anime" in v.category else "TV Shows"
                 b = os.path.basename(eps[0] if eps else first)
@@ -509,7 +526,8 @@ class DeepSorter:
                     done(f"{COMICS_TOP}/{sub}", f"{sub} chapter, {len(imgs)} pages ({ai_txt})")
                 return
             if kind:
-                base = "Wallpapers" if walls >= len(infos) * 0.6 else "Photos" if not drawn else "Images"
+                base = (("Anime Wallpapers" if drawn else "Wallpapers") if walls >= len(infos) * 0.6
+                        else "Anime & Art" if drawn else "Albums")
                 if kind == "Gravure" and drawn:
                     kind = "Ecchi"
                 done(self.path("Pictures", base, kind), f"{kind} image set, {len(imgs)} images ({ai_txt})")
@@ -529,6 +547,14 @@ class DeepSorter:
         flat = Counter(EXT_TO_CAT.get(os.path.splitext(p)[1].lower(), OTHER) for p, _ in files).most_common(1)[0][0]
         top = TOP.get(flat, "Other")
         done(f"{top}/Folders" if top not in ("Other",) else "Other/Folders", f"Mostly {flat.lower()} ({n} files)")
+
+    def tagged_name(self, item: PlanItem) -> str:
+        """'clip.mp4' -> 'clip 18p.mp4', 'Some Folder' -> 'Some Folder 18p' (never doubled)."""
+        name = item.new_name or item.name
+        stem, ext = (name, "") if item.is_dir else os.path.splitext(name)
+        if stem.lower().endswith(" " + self.tag.lower()) or stem.lower() == self.tag.lower():
+            return item.new_name
+        return f"{stem} {self.tag}{ext}"
 
     # ------------------------------------------------------------- whole plan
     def run(self, plan: list[PlanItem], progress: Callable[[str, int], None] | None = None,
@@ -555,5 +581,7 @@ class DeepSorter:
             except Exception as e:  # never let one weird file stop the run
                 item.reason = f"Couldn't analyze: {e}"
                 item.category = item.category if "/" in item.category else "Other"
+            if self.tag_names and item.adult and item.include:
+                item.new_name = self.tagged_name(item)
         if progress:
             progress(f"Analyzed {len(plan)} items in {time.time() - start:.0f}s", len(plan))

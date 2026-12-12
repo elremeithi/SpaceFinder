@@ -376,10 +376,14 @@ class PreviewWindow(tk.Toplevel):
         super().__init__(master)
         self.path = path
         self.title(f"Preview - {os.path.basename(path) or path}")
-        w = min(px(1040), int(self.winfo_screenwidth() * 0.85))
-        h = min(px(800), int(self.winfo_screenheight() * 0.82))
-        self.geometry(f"{w}x{h}+{(self.winfo_screenwidth() - w) // 2}+{max(0, (self.winfo_screenheight() - h) // 3)}")
-        self.minsize(px(500), px(400))
+        main = master.winfo_toplevel()               # half the size of the main window, centred on it
+        main.update_idletasks()
+        mw, mh = main.winfo_width(), main.winfo_height()
+        w, h = max(px(420), mw // 2), max(px(340), mh // 2)
+        x = main.winfo_rootx() + (mw - w) // 2
+        y = main.winfo_rooty() + (mh - h) // 2
+        self.geometry(f"{w}x{h}+{max(0, x)}+{max(0, y)}")
+        self.minsize(px(360), px(300))
         self.transient(master.winfo_toplevel())
         self.configure(bg=BG)
         self.frames, self.thumbs, self.photo, self.idx = [], [], None, 0
@@ -388,12 +392,12 @@ class PreviewWindow(tk.Toplevel):
         ttk.Label(top, text=os.path.basename(path) or path, style="H2.TLabel").pack(anchor="w")
         self.info = ttk.Label(top, text="Loading preview...", foreground=MUTED)
         self.info.pack(anchor="w")
+        ttk.Label(top, text=path, foreground=MUTED).pack(anchor="w")
         bar = ttk.Frame(self, padding=(12, 4, 12, 10))
         bar.pack(fill="x", side="bottom")
         ttk.Button(bar, text="\u25B6 Open", style="Accent.TButton", command=lambda: open_file(path)).pack(side="left")
-        ttk.Button(bar, text="\U0001F4C2 Find file (show in folder)",
+        ttk.Button(bar, text="\U0001F4C2 Find file",
                    command=lambda: open_in_explorer(path)).pack(side="left", padx=6)
-        ttk.Label(bar, text=path, foreground=MUTED).pack(side="left", padx=8)
         ttk.Button(bar, text="Close", command=self.destroy).pack(side="right")
         self.body = ttk.Frame(self, padding=(12, 0))
         self.body.pack(fill="both", expand=True)
@@ -438,7 +442,7 @@ class PreviewWindow(tk.Toplevel):
                 strip.pack(pady=(4, 6))
                 for i, f in enumerate(p.frames):
                     t = f.copy()
-                    t.thumbnail((px(110), px(80)))
+                    t.thumbnail((px(64), px(46)))
                     ph = ImageTk.PhotoImage(t)
                     self.thumbs.append(ph)
                     b = tk.Label(strip, image=ph, bd=2, relief="flat", cursor="hand2", bg=BG)
@@ -451,7 +455,7 @@ class PreviewWindow(tk.Toplevel):
             box.pack(fill="both", expand=not p.frames, pady=(4, 0))
             txt = tk.Text(box, wrap="word" if p.kind == "text" else "none", height=12 if p.frames else 30,
                           font=("Consolas" if IS_WINDOWS else "TkFixedFont", 10), relief="flat",
-                          bg=CARD, padx=8, pady=6)
+                          bg=CARD, padx=8, pady=6, width=20)
             sb = ttk.Scrollbar(box, command=txt.yview)
             txt.configure(yscrollcommand=sb.set)
             sb.pack(side="right", fill="y")

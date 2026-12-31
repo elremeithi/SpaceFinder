@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.0
+- Refresh drive usage from the dashboard and see a low-space warning at 90% usage.
+- Use clearer quick actions, updated navigation and a navy and teal theme across all six tabs.
+- Reach more controls at high zoom with scrolling, compact tabs and grouped scan options.
+- Review a clearer permanent deletion warning in System Cleaner.
+
 ## 1.2.0
 - Right-click any file or folder in the Organizer, Junk Finder and Duplicates lists:
   - **Preview**, **Open file**, **Find file** (show it in Explorer) and **Copy path**.

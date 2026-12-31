@@ -18,13 +18,16 @@ from . import ai, brain, duplicates, junk, organizer, preview, sorter, system_cl
 from .utils import (IS_WINDOWS, app_data_dir, delete_path, disk_usage, human_size, is_admin,
                     is_protected)
 
-ACCENT = "#2563eb"
-GOOD = "#16a34a"
-WARN = "#d97706"
-BAD = "#dc2626"
-BG = "#f8fafc"
+INK = "#142b42"
+ACCENT = "#086b68"
+GOOD = "#117451"
+WARN = "#965400"
+BAD = "#b52c40"
+BG = "#f2f6fa"
 CARD = "#ffffff"
-MUTED = "#64748b"
+MUTED = "#52677b"
+BORDER = "#d6e1ea"
+MINT = "#81e6ce"
 CHECK, UNCHECK = "☑", "☐"
 
 SETTINGS_FILE = app_data_dir() / "settings.json"
@@ -540,60 +543,124 @@ def toolbar(master) -> ttk.Frame:
 # Tabs
 # ======================================================================================
 
+class TabViewport(ttk.Frame):
+    """Keep controls reachable at high DPI without shrinking result columns."""
+    def __init__(self, nb, app, page_type):
+        super().__init__(nb)
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(0, weight=1)
+        self.canvas = tk.Canvas(self, bg=BG, highlightthickness=0, width=1, height=1)
+        self.canvas.grid(row=0, column=0, sticky="nsew")
+        self.vertical = ttk.Scrollbar(self, command=self.canvas.yview)
+        self.horizontal = ttk.Scrollbar(self, orient="horizontal", command=self.canvas.xview)
+        self.canvas.configure(yscrollcommand=self.vertical.set, xscrollcommand=self.horizontal.set)
+        self.page = page_type(self.canvas, app)
+        self.window = self.canvas.create_window(0, 0, anchor="nw", window=self.page)
+        self.bind("<Configure>", self.layout)
+        self.page.bind("<Configure>", self.layout)
+        self.after_idle(self.layout)
+        self.page.bind("<<ContentChanged>>", lambda _: self.after_idle(self.layout))
+
+    def layout(self, event=None):
+        # Measure the outer frame so showing a scrollbar cannot cause a resize loop.
+        width, height = self.winfo_width(), self.winfo_height()
+        if min(width, height) <= 1:
+            return
+        min_width = px(880)
+        if isinstance(self.page, (DashboardTab, SettingsTab)):
+            min_height = self.page.winfo_reqheight()
+        else:
+            # The results tree has its own scrollbars.
+            min_height = self.page.winfo_reqheight() - self.page.tree.winfo_reqheight() + px(150)
+        if height < min_height:
+            width -= self.vertical.winfo_reqwidth()
+        if width < min_width:
+            self.horizontal.grid(row=1, column=0, sticky="ew")
+            height -= self.horizontal.winfo_reqheight()
+        else:
+            self.horizontal.grid_remove()
+        if height < min_height:
+            self.vertical.grid(row=0, column=1, sticky="ns")
+            width = self.winfo_width() - self.vertical.winfo_reqwidth()
+        else:
+            self.vertical.grid_remove()
+        width, height = max(width, min_width), max(height, min_height)
+        self.canvas.itemconfigure(self.window, width=width, height=height)
+        self.canvas.configure(scrollregion=(0, 0, width, height))
+
+
 class DashboardTab(ttk.Frame):
     def __init__(self, nb, app: "App"):
-        super().__init__(nb, padding=16)
+        super().__init__(nb, padding=px(18))
         self.app = app
-        ttk.Label(self, text="Your drives", style="H2.TLabel").pack(anchor="w")
-        self.drive_box = ttk.Frame(self)
-        self.drive_box.pack(fill="x", pady=(6, 14))
+        heading = ttk.Frame(self)
+        heading.pack(fill="x")
+        ttk.Label(heading, text="Storage overview", style="H2.TLabel").pack(side="left")
+        ttk.Button(heading, text="Refresh drives", command=self.refresh).pack(side="right")
+        self.drive_box = ttk.Frame(self, style="Card.TFrame", padding=px(12))
+        self.drive_box.pack(fill="x", pady=(px(8), px(16)))
+        self.drive_box.columnconfigure(1, weight=1)
 
         ttk.Label(self, text="Quick actions", style="H2.TLabel").pack(anchor="w")
         qa = ttk.Frame(self)
-        qa.pack(fill="x", pady=6)
+        qa.pack(fill="x", pady=px(5))
         actions = [
-            ("Quick Clean C: drive", "Temp files, caches, crash dumps and Recycle Bin", self.quick_clean),
-            ("Find junk & corrupt files", "Empty, broken, unfinished files in your folders", lambda: app.goto(1)),
-            ("Organize a messy folder", "Sort loose files into category folders", lambda: app.goto(2)),
-            ("Find duplicates", "Byte-identical copies wasting space", lambda: app.goto(3)),
+            ("Quick Clean", "Scan temporary files, caches and the Recycle Bin.", "Scan system", self.quick_clean),
+            ("Junk & corrupt files", "Review broken files and unfinished downloads.", "Choose folders", lambda: app.goto(1)),
+            ("File Organizer", "Preview a folder plan using your local AI model.", "Plan a sort", lambda: app.goto(2)),
+            ("Duplicates", "Compare identical files and keep one copy.", "Compare files", lambda: app.goto(3)),
         ]
-        for i, (title, sub, cmd) in enumerate(actions):
-            card = ttk.Frame(qa, style="Card.TFrame", padding=12)
-            card.grid(row=i // 2, column=i % 2, sticky="nsew", padx=6, pady=6)
+        for i, (title, sub, label, cmd) in enumerate(actions):
+            col = i % 2
+            qa.columnconfigure(col, weight=1, uniform="actions")
+            card = ttk.Frame(qa, style="Card.TFrame", padding=px(14))
+            card.grid(row=i // 2, column=col, sticky="nsew",
+                      padx=(px(5), 0) if col else (0, px(5)), pady=px(5))
             ttk.Label(card, text=title, style="CardTitle.TLabel").pack(anchor="w")
-            ttk.Label(card, text=sub, style="CardSub.TLabel").pack(anchor="w", pady=(2, 8))
-            ttk.Button(card, text="Start", style="Accent.TButton", command=cmd).pack(anchor="w")
-        qa.columnconfigure(0, weight=1)
-        qa.columnconfigure(1, weight=1)
+            ttk.Label(card, text=sub, style="CardSub.TLabel", wraplength=px(365)).pack(
+                anchor="w", pady=(px(3), px(10)))
+            ttk.Button(card, text=label, style="Accent.TButton" if not i else "TButton",
+                       command=cmd).pack(side="bottom", anchor="w")
 
-        info = ttk.Frame(self)
-        info.pack(fill="x", pady=(14, 0))
-        admin = is_admin()
-        ttk.Label(info, text=("Running as Administrator - all cleanup locations available." if admin else
-                              "Not running as Administrator - some Windows locations will be skipped."),
-                  foreground=GOOD if admin else WARN).pack(side="left")
-        if IS_WINDOWS and not admin:
-            ttk.Button(info, text="Restart as Administrator", command=self.relaunch_admin).pack(side="left", padx=8)
-        ttk.Label(self, text="\U0001F512 100% offline: Space Finder never connects to the internet. "
-                             "All analysis happens on this PC.", foreground=MUTED).pack(anchor="w", pady=(10, 0))
+        if IS_WINDOWS:
+            info = ttk.Frame(self)
+            info.pack(fill="x", pady=(px(8), 0))
+            admin = is_admin()
+            ttk.Label(info, text="Administrator access enabled" if admin else
+                      "Standard access • Some Windows locations will be skipped.",
+                      foreground=GOOD if admin else WARN).pack(side="left")
+            if not admin:
+                ttk.Button(info, text="Restart as Administrator", command=self.relaunch_admin).pack(side="right")
         self.refresh()
 
     def refresh(self):
         for w in self.drive_box.winfo_children():
             w.destroy()
-        for i, d in enumerate(drives()):
+        count = 0
+        for drive in drives():
             try:
-                total, used, free = disk_usage(d)
+                total, _, free = disk_usage(drive)
             except OSError:
                 continue
-            row = ttk.Frame(self.drive_box)
-            row.pack(fill="x", pady=3)
-            ttk.Label(row, text=d, width=6, style="Bold.TLabel").pack(side="left")
-            pct = (total - free) / total * 100 if total else 0
-            bar = ttk.Progressbar(row, length=px(360), maximum=100, value=pct,
-                                  style="Red.Horizontal.TProgressbar" if pct > 90 else "Horizontal.TProgressbar")
-            bar.pack(side="left", padx=8)
-            ttk.Label(row, text=f"{human_size(free)} free of {human_size(total)}  ({pct:.0f}% used)").pack(side="left")
+            if total <= 0:
+                continue
+            pct = 100 * (total - free) / total
+            low = pct >= 90
+            box = self.drive_box
+            ttk.Label(box, text=drive, style="CardTitle.TLabel").grid(row=count, column=0, sticky="w")
+            ttk.Progressbar(box, value=pct, style="Low.Horizontal.TProgressbar" if low
+                            else "Horizontal.TProgressbar").grid(
+                                row=count, column=1, sticky="ew", padx=px(18), pady=px(10))
+            ttk.Label(box, text=f"{human_size(free)} free of {human_size(total)}",
+                      style="CardSub.TLabel").grid(row=count, column=2, sticky="e")
+            usage = f"{pct:.0f}% used" + (" • Low space" if low else "")
+            ttk.Label(box, text=usage, style="CardSub.TLabel", foreground=BAD if low else ACCENT).grid(
+                row=count, column=3, sticky="e", padx=(px(16), 0))
+            count += 1
+        if not count:
+            ttk.Label(self.drive_box, text="No readable drives. Connect a drive and refresh.",
+                      style="CardSub.TLabel").grid(row=0, column=0)
+        self.event_generate("<<ContentChanged>>")
 
     def quick_clean(self):
         self.app.goto(4)
@@ -615,32 +682,33 @@ class JunkTab(ttk.Frame):
         self.findings: list[junk.Finding] = []
         top = ttk.Frame(self)
         top.pack(fill="x")
-        ttk.Label(top, text="Folders to scan for worthless, corrupt and incomplete files:").pack(anchor="w")
+        ttk.Label(top, text="Folders to check for junk, corrupt files and incomplete downloads").pack(anchor="w")
         self.folders = FolderList(top, user_folders())
         self.folders.pack(fill="x", pady=4)
 
         opts = ttk.Frame(self)
         opts.pack(fill="x")
         self.vars = {}
-        for key, label in [("empty_files", "Empty files"), ("empty_folders", "Empty folders"),
+        for i, (key, label) in enumerate([("empty_files", "Empty files"), ("empty_folders", "Empty folders"),
                            ("incomplete", "Unfinished downloads"), ("corrupt", "Corrupt / truncated"),
                            ("leftovers", "Leftover & lock files"), ("broken_shortcuts", "Broken shortcuts"),
-                           ("system_junk", "Thumbs.db etc.")]:
+                           ("system_junk", "Thumbs.db etc.")]):
             v = tk.BooleanVar(value=True)
             self.vars[key] = v
-            ttk.Checkbutton(opts, text=label, variable=v).pack(side="left", padx=(0, 10))
+            ttk.Checkbutton(opts, text=label, variable=v).grid(
+                row=i // 4, column=i % 4, sticky="w", padx=(0, px(12)), pady=2)
         self.tagged = tk.BooleanVar(value=False)
         self.tagged_cb = ttk.Checkbutton(opts, variable=self.tagged,
-                                         text=f"{app.settings['adult_tag']} folders (tagged by the organizer)")
-        self.tagged_cb.pack(side="left", padx=(0, 10))
+                                         text=f"{app.settings['adult_tag']} tagged folders")
+        self.tagged_cb.grid(row=1, column=3, sticky="w")
         self.bind("<Visibility>", lambda _e: self.tagged_cb.config(
-            text=f"{self.app.settings['adult_tag']} folders (tagged by the organizer)"))
+            text=f"{self.app.settings['adult_tag']} tagged folders"))
 
         tb = toolbar(self)
         ttk.Button(tb, text="\U0001F50D Scan", style="Accent.TButton", command=self.scan).pack(side="left")
         ttk.Button(tb, text="Cancel", command=app.cancel).pack(side="left", padx=4)
         ttk.Button(tb, text="\U0001F9E0 Smart Review", command=self.review).pack(side="left", padx=4)
-        ttk.Separator(tb, orient="vertical").pack(side="left", fill="y", padx=8)
+        tb = toolbar(self)
         ttk.Button(tb, text="Select AI-recommended", command=lambda: self.tree.check_all(
             True, lambda f: f.ai_verdict == "delete") or self.tree.check_all(
             False, lambda f: f.ai_verdict != "delete")).pack(side="left")
@@ -649,8 +717,8 @@ class JunkTab(ttk.Frame):
         ttk.Button(tb, text="Open location", command=self.open_loc).pack(side="left", padx=2)
         ttk.Button(tb, text="\U0001F5D1 Delete selected", style="Danger.TButton",
                    command=self.delete).pack(side="right")
-        self.summary = ttk.Label(tb, text="", foreground=MUTED)
-        self.summary.pack(side="right", padx=10)
+        self.summary = ttk.Label(self, text="", foreground=MUTED)
+        self.summary.pack(anchor="w", pady=(0, 4))
 
         self.tree = CheckTree(self, [("chk", "", 34), ("name", "Name", 230), ("category", "Problem", 170),
                                      ("size", "Size", 80), ("verdict", "AI verdict", 80),
@@ -747,7 +815,7 @@ class OrganizerTab(ttk.Frame):
         box.pack(fill="x", pady=(8, 2))
         r1 = ttk.Frame(box)
         r1.pack(fill="x")
-        ttk.Label(r1, text="\U0001F9E0 Local AI model (runs on your GPU via Ollama):").pack(side="left")
+        ttk.Label(r1, text="\U0001F9E0 Ollama model:").pack(side="left")
         self.ai_model = tk.StringVar(value=s["ollama_model"] or AUTO_MODEL)
         self.ai_cb = ttk.Combobox(r1, textvariable=self.ai_model, values=[AUTO_MODEL], width=26)
         self.ai_cb.pack(side="left", padx=6)
@@ -759,9 +827,9 @@ class OrganizerTab(ttk.Frame):
         self.folders_v = tk.BooleanVar(value=s["org_folders"])
         self.fix_ext = tk.BooleanVar(value=s["org_fix_ext"])
         self.rename = tk.BooleanVar(value=s["org_rename"])
-        for text, var in [("Also sort sub-folders (AI identifies & names unknown folders)", self.folders_v),
+        for text, var in [("Sort subfolders", self.folders_v),
                           ("Add missing file extensions", self.fix_ext),
-                          ("Rename meaningless / messy names (e.g. a83f0c9e.jpg, New folder (3))", self.rename)]:
+                          ("Rename unclear files and folders", self.rename)]:
             ttk.Checkbutton(r2, text=text, variable=var, command=self.save_opts).pack(side="left", padx=(0, 14))
         r3 = ttk.Frame(box)
         r3.pack(fill="x", pady=(4, 0))
@@ -779,14 +847,16 @@ class OrganizerTab(ttk.Frame):
         pc = ttk.Combobox(r3, textvariable=self.place, values=list(sorter.PLACEMENTS), state="readonly", width=40)
         pc.pack(side="left", padx=(4, 14))
         pc.bind("<<ComboboxSelected>>", lambda _e: self.save_opts())
+        r4 = ttk.Frame(box)
+        r4.pack(fill="x", pady=(4, 0))
         self.tag_names = tk.BooleanVar(value=s["tag_names"])
         self.tag_names_cb = ttk.Checkbutton(
-            r3, text=f"Add tag to file names (clip.mp4 \u2192 clip {s['adult_tag']}.mp4)",
+            r4, text=f"Add tag to file names (clip.mp4 \u2192 clip {s['adult_tag']}.mp4)",
             variable=self.tag_names, command=self.save_opts)
         self.tag_names_cb.pack(side="left", padx=(0, 14))
-        ttk.Label(r3, text="Sensitivity:").pack(side="left")
+        ttk.Label(r4, text="Sensitivity:").pack(side="left")
         self.sens = tk.StringVar(value=s["sensitivity"])
-        cb = ttk.Combobox(r3, textvariable=self.sens, values=list(sorter.SENSITIVITY), state="readonly", width=20)
+        cb = ttk.Combobox(r4, textvariable=self.sens, values=list(sorter.SENSITIVITY), state="readonly", width=20)
         cb.pack(side="left", padx=4)
         cb.bind("<<ComboboxSelected>>", lambda _e: self.save_opts())
         self.model_lbl = ttk.Label(r1, text="Not loaded yet", foreground=MUTED)
@@ -795,11 +865,12 @@ class OrganizerTab(ttk.Frame):
         tb = toolbar(self)
         ttk.Button(tb, text="\U0001F50D Preview plan", style="Accent.TButton", command=self.preview).pack(side="left")
         ttk.Button(tb, text="Cancel", command=app.cancel).pack(side="left", padx=4)
+        ttk.Button(tb, text="Undo last sort", command=self.undo).pack(side="left", padx=8)
+        tb = toolbar(self)
         ttk.Button(tb, text="Change folder...", command=self.recategorize).pack(side="left", padx=4)
         ttk.Button(tb, text="Rename...", command=self.rename_item).pack(side="left", padx=2)
         ttk.Button(tb, text="All", command=lambda: self.tree.check_all(True)).pack(side="left", padx=2)
         ttk.Button(tb, text="None", command=lambda: self.tree.check_all(False)).pack(side="left", padx=2)
-        ttk.Button(tb, text="↩ Undo last organize", command=self.undo).pack(side="left", padx=8)
         ttk.Button(tb, text="\U0001F4C1 Organize now", style="Accent.TButton", command=self.apply).pack(side="right")
         ttk.Button(tb, text="\U0001F5D1 Delete tagged items", style="Danger.TButton",
                    command=self.delete_tagged).pack(side="right", padx=(0, 6))
@@ -1057,7 +1128,7 @@ class DuplicatesTab(ttk.Frame):
         for lbl, var, vals in [("Type:", self.type_var, self.TYPES), ("Size:", self.size_var, self.SIZES),
                                ("Keep:", self.rule_var, self.RULES)]:
             ttk.Label(opt, text=lbl).pack(side="left", padx=(0, 4))
-            cb = ttk.Combobox(opt, textvariable=var, values=list(vals), state="readonly", width=24)
+            cb = ttk.Combobox(opt, textvariable=var, values=list(vals), state="readonly", width=15 if var is self.size_var else 24)
             cb.pack(side="left", padx=(0, 12))
         self.rule_var.trace_add("write", lambda *_: self.reapply_rule())
 
@@ -1067,8 +1138,8 @@ class DuplicatesTab(ttk.Frame):
         ttk.Button(tb, text="Open location", command=self.open_loc).pack(side="left", padx=4)
         ttk.Button(tb, text="\U0001F5D1 Delete checked copies", style="Danger.TButton",
                    command=self.delete).pack(side="right")
-        self.summary = ttk.Label(tb, text="", foreground=MUTED)
-        self.summary.pack(side="right", padx=10)
+        self.summary = ttk.Label(self, text="", foreground=MUTED)
+        self.summary.pack(anchor="w", pady=(0, 4))
         ttk.Label(self, text="Checked = will be deleted.  Unchecked (green) = the copy that is kept. "
                              "At least one copy of every file is always kept.", foreground=MUTED).pack(anchor="w")
         self.tree = CheckTree(self, [("chk", "", 34), ("size", "Size", 90), ("modified", "Modified", 130),
@@ -1163,17 +1234,16 @@ class SystemTab(ttk.Frame):
         self.locs = system_clean.default_locations() if IS_WINDOWS else \
             [l for l in system_clean.default_locations() if l.key == "user_temp"]
         self.rb_size = self.rb_count = 0
-        ttk.Label(self, text="Windows junk, temporary files and the Recycle Bin. These are deleted permanently "
-                             "(they are junk by definition). Files that are in use are skipped automatically.",
-                  foreground=MUTED, wraplength=px(900)).pack(anchor="w")
+        ttk.Label(self, text="Cleaning permanently deletes selected items, including any selected Recycle Bin contents. "
+                             "Files in use are skipped.", foreground=BAD, wraplength=px(810)).pack(anchor="w")
         tb = toolbar(self)
         ttk.Button(tb, text="\U0001F50D Scan", style="Accent.TButton", command=self.scan).pack(side="left")
         ttk.Button(tb, text="Defaults", command=self.defaults).pack(side="left", padx=4)
         ttk.Button(tb, text="All", command=lambda: self.tree.check_all(True)).pack(side="left", padx=2)
         ttk.Button(tb, text="None", command=lambda: self.tree.check_all(False)).pack(side="left", padx=2)
         ttk.Button(tb, text="\U0001F9F9 Clean selected", style="Danger.TButton", command=self.clean).pack(side="right")
-        self.summary = ttk.Label(tb, text="", foreground=MUTED)
-        self.summary.pack(side="right", padx=10)
+        self.summary = ttk.Label(self, text="", foreground=MUTED)
+        self.summary.pack(anchor="w", pady=(0, 4))
         self.tree = CheckTree(self, [("chk", "", 34), ("name", "Item", 260), ("size", "Size", 90),
                                      ("count", "Files", 70), ("admin", "Needs admin", 90),
                                      ("desc", "Details", 420)])
@@ -1286,6 +1356,8 @@ class SettingsTab(ttk.Frame):
         he = ttk.Entry(row, textvariable=self.host, width=28)
         he.pack(side="left", padx=6)
         he.bind("<FocusOut>", lambda e: self.save())
+        row = ttk.Frame(self)
+        row.pack(anchor="w", padx=24, pady=4)
         ttk.Label(row, text="Model:").pack(side="left", padx=(10, 0))
         self.model = tk.StringVar(value=s["ollama_model"] or AUTO_MODEL)
         self.model_cb = ttk.Combobox(row, textvariable=self.model, values=[AUTO_MODEL], width=26)
@@ -1314,7 +1386,7 @@ class SettingsTab(ttk.Frame):
             v = tk.BooleanVar(value=s[key])
             self.bools[key] = v
             ttk.Checkbutton(self, text=label, variable=v, command=self.save).pack(anchor="w", pady=2)
-        ttk.Label(self, text=f"\n{APP_NAME} {__version__}  •  Settings: {SETTINGS_FILE}",
+        ttk.Label(self, text=f"\n{APP_NAME} {__version__}  •  Settings: {SETTINGS_FILE}", wraplength=px(810),
                   foreground=MUTED).pack(anchor="w")
 
     def apply_zoom(self):
@@ -1366,34 +1438,56 @@ class App(tk.Tk):
         self.configure(bg=BG)
         self._style()
 
-        header = tk.Frame(self, bg=ACCENT)
+        header = tk.Frame(self, bg=INK)
         header.pack(fill="x")
-        tk.Label(header, text="\U0001F50E " + APP_NAME, bg=ACCENT, fg="white",
-                 font=("Segoe UI", 16, "bold")).pack(side="left", padx=14, pady=8)
-        tk.Label(header, text="Find junk • Organize clutter • Remove duplicates • Clean C: drive"
-                              "  —  100% offline", bg=ACCENT, fg="#dbeafe",
-                 font=("Segoe UI", 10)).pack(side="left")
+        logo = tk.Canvas(header, width=px(30), height=px(30), bg=INK, highlightthickness=0)
+        logo.pack(side="left", padx=(px(18), px(8)))
+        logo.create_oval(px(2), px(2), px(21), px(21), outline=MINT, width=px(3))
+        logo.create_line(px(19), px(19), px(27), px(27), fill=MINT, width=px(4), capstyle="round")
+        tk.Label(header, text=APP_NAME, bg=INK, fg=CARD,
+                 font=("Segoe UI", 15, "bold")).pack(side="left", pady=px(9))
+        tk.Label(header, text="Offline  •  " + __version__, bg=INK, fg=MINT,
+                 font=("Segoe UI", 10, "bold")).pack(side="right", padx=px(18))
+
+        status = ttk.Frame(self, padding=(px(14), px(5)))
+        status.pack(fill="x", side="bottom")
+        self.pbar = ttk.Progressbar(status, mode="indeterminate", length=px(180))
+        self.pbar.pack(side="right")
+        self.status = ttk.Label(status, text="Ready", foreground=MUTED)
+        self.status.pack(side="left", fill="x", expand=True)
 
         self.nb = ttk.Notebook(self)
-        self.nb.pack(fill="both", expand=True, padx=8, pady=8)
+        self.nb.pack(fill="both", expand=True)
         self.worker = Worker(self)
         self.tabs = []
-        for title, cls in [("  Dashboard  ", DashboardTab), ("  Junk & Corrupt Finder  ", JunkTab),
-                           ("  File Organizer  ", OrganizerTab), ("  Duplicates  ", DuplicatesTab),
-                           ("  System Cleaner  ", SystemTab), ("  Settings  ", SettingsTab)]:
-            t = cls(self.nb, self)
-            self.nb.add(t, text=title)
-            self.tabs.append(t)
-
-        status = ttk.Frame(self, padding=(10, 4))
-        status.pack(fill="x", side="bottom")
-        self.status = ttk.Label(status, text="Ready.", foreground=MUTED)
-        self.status.pack(side="left", fill="x", expand=True)
-        self.pbar = ttk.Progressbar(status, mode="indeterminate", length=px(220))
-        self.pbar.pack(side="right")
+        for title, cls in [("Dashboard", DashboardTab), ("Junk Finder", JunkTab),
+                           ("File Organizer", OrganizerTab), ("Duplicates", DuplicatesTab),
+                           ("System Cleaner", SystemTab), ("Settings", SettingsTab)]:
+            viewport = TabViewport(self.nb, self, cls)
+            self.nb.add(viewport, text=title)
+            self.tabs.append(viewport.page)
+        self.tab_titles = [self.nb.tab(i, "text") for i in range(len(self.tabs))]
+        self.compact_tabs = False
+        self.nb.bind("<Configure>", self._resize_tabs)
+        self.bind("<MouseWheel>", self._scroll_page, add="+")
         for seq, step in (("<Control-plus>", 1), ("<Control-equal>", 1), ("<Control-KP_Add>", 1),
                           ("<Control-minus>", -1), ("<Control-KP_Subtract>", -1)):
             self.bind_all(seq, lambda e, d=step: self.change_zoom(d))
+
+    def _resize_tabs(self, event):
+        compact = event.width < px(700)
+        if compact != self.compact_tabs:
+            self.compact_tabs = compact
+            short = ("Home", "Junk", "Sort", "Copies", "Clean", "Settings")
+            for i, label in enumerate(short if compact else self.tab_titles):
+                self.nb.tab(i, text=label)
+
+    def _scroll_page(self, event):
+        if isinstance(event.widget, (tk.Listbox, ttk.Treeview, ttk.Combobox, tk.Text)):
+            return
+        viewport = self.nametowidget(self.nb.select())
+        if viewport.vertical.winfo_ismapped():
+            viewport.canvas.yview_scroll(-1 if event.delta > 0 else 1, "units")
 
     def change_zoom(self, direction: int):
         levels = sorted(ZOOM_LEVELS.values())
@@ -1458,31 +1552,44 @@ class App(tk.Tk):
 
     def _style(self):
         st = ttk.Style(self)
-        if "vista" in st.theme_names():
-            st.theme_use("vista")
-        elif "clam" in st.theme_names():
+        if "clam" in st.theme_names():
             st.theme_use("clam")
-        base = ("Segoe UI", 10) if IS_WINDOWS else ("TkDefaultFont", 10)
-        st.configure(".", font=base)
-        st.configure("TFrame", background=BG)
-        st.configure("TLabel", background=BG)
-        st.configure("TCheckbutton", background=BG)
-        st.configure("TRadiobutton", background=BG)
-        st.configure("H2.TLabel", font=(base[0], 12, "bold"))
-        st.configure("Bold.TLabel", font=(base[0], 10, "bold"))
-        st.configure("Card.TFrame", background=CARD, relief="solid", borderwidth=1)
-        st.configure("CardTitle.TLabel", background=CARD, font=(base[0], 11, "bold"))
+        family = tkfont.nametofont("TkDefaultFont").actual("family")
+        bold = (family, 10, "bold")
+        st.configure(".", font=(family, 10), foreground=INK, background=BG, bordercolor=BORDER)
+        for name in ("TFrame", "TLabel", "TCheckbutton", "TRadiobutton", "TLabelframe"):
+            st.configure(name, background=BG)
+        st.configure("TLabelframe.Label", background=BG, font=bold)
+        st.configure("H2.TLabel", font=(family, 14, "bold"))
+        st.configure("Bold.TLabel", font=bold)
+        st.configure("Card.TFrame", background=CARD, relief="solid", borderwidth=1,
+                     bordercolor=BORDER, lightcolor=CARD, darkcolor=CARD)
+        st.configure("CardTitle.TLabel", background=CARD, font=(family, 12, "bold"))
         st.configure("CardSub.TLabel", background=CARD, foreground=MUTED)
-        st.configure("Accent.TButton", font=(base[0], 10, "bold"), foreground=ACCENT)
-        st.configure("Danger.TButton", font=(base[0], 10, "bold"), foreground=BAD)
+        st.configure("TNotebook", background=INK, borderwidth=0, tabmargins=(px(10), 0, 0, 0))
+        st.configure("TNotebook.Tab", font=bold, padding=(px(10), px(7)),
+                     background=INK, foreground="#d7e4ed", bordercolor=INK, lightcolor=INK, darkcolor=INK)
+        st.map("TNotebook.Tab", background=[("selected", BG), ("active", "#28455e")],
+               foreground=[("selected", ACCENT), ("active", CARD)],
+               lightcolor=[("selected", BG)], darkcolor=[("selected", BG)])
+        st.configure("TButton", padding=(px(8), px(5)), width=0, anchor="center")
+        for name, fill, fg, hover, edge in [
+            ("TButton", CARD, INK, "#e2eff5", BORDER),
+            ("Accent.TButton", ACCENT, CARD, "#045552", ACCENT),
+            ("Danger.TButton", "#fff2f3", BAD, "#ffdee3", "#efb9c0"),
+        ]:
+            st.configure(name, background=fill, foreground=fg, bordercolor=edge,
+                         lightcolor=fill, darkcolor=fill, relief="flat")
+            st.map(name, foreground=[("disabled", MUTED)],
+                   background=[("disabled", BG), ("pressed", hover), ("active", hover)],
+                   bordercolor=[("focus", "#398ad6"), ("active", fg if fill != ACCENT else MINT)])
         line = tkfont.nametofont("TkDefaultFont").metrics("linespace")
-        st.configure("Treeview", rowheight=line + px(8))
-        st.configure("Treeview.Heading", font=(base[0], 10, "bold"))
-        st.configure("TButton", padding=(px(10), px(5)))
-        st.configure("TNotebook.Tab", padding=(px(10), px(6)))
-        st.configure("Red.Horizontal.TProgressbar", background=BAD)
-        st.configure("TLabelframe", background=BG)
-        st.configure("TLabelframe.Label", background=BG, font=(base[0], 10, "bold"))
+        st.configure("Treeview", rowheight=line + px(10), fieldbackground=CARD, background=CARD)
+        st.map("Treeview", background=[("selected", ACCENT)], foreground=[("selected", CARD)])
+        st.configure("Treeview.Heading", font=bold, padding=(px(2), px(5)), background="#e4edf4")
+        for name, color in [("Horizontal.TProgressbar", ACCENT), ("Low.Horizontal.TProgressbar", BAD)]:
+            st.configure(name, background=color, lightcolor=color, darkcolor=color,
+                         troughcolor="#e3ebf2", borderwidth=0, thickness=px(9))
 
     # ---- helpers used by tabs ----
     def engine(self):
